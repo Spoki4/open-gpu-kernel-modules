@@ -43,6 +43,9 @@ fi
 "$GLSLANG_DIR/bin/glslang" -V -S frag --vn nvt_frag_spv -o "$T/nvt-game.frag.spv.h" "$T/nvt-game.frag" >/dev/null
 gcc -O2 -Wall -I"$VK_HEADERS/include" -I"$T" -o "$T/nvt-game" "$T/nvt-game.c" \
     "$LIBDIR/libvulkan.so.1" -ldl -lm
+# The names the tests run nvt-game under (comm is how the driver and the
+# policy tell the processes apart): on a fresh checkout nothing else makes them.
+for n in nvt-idle-a nvt-idle-b nvt-bg-a nvt-bg-b nvt-bg-c nvt-bg-d; do ln -sf nvt-game "$T/$n"; done
 
 if [[ ${1:-} != tools ]]; then
     echo "built: $(modinfo -F version "$HERE/../kernel-open/nvidia.ko") for $KVER"
