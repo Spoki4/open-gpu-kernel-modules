@@ -44,7 +44,8 @@ typedef struct
     NvU32  pid;
     char   name[NV_PROC_NAME_MAX_LENGTH];
     int    never, exempt, old;
-    NvU32  hint;              // VE_HINT_* | flags
+    NvU32  hint;              // VE_HINT_* | flags: what the hint writer told the driver
+    NvU32  seen;              // what the user saw (the metrics' focus and visibility): the hint unless `seen` says
     int    idle;              // seconds since GPU work, -1 never
     NvU32  samples;
     NvU32  chunkMB;           // allocation size when it grows (target)
@@ -86,6 +87,7 @@ static double gNowS = T0;         // the clock (s)
 static double gNextTickS = T0 + VIDMEM_EVICT_TICK_SEC;
 static int    gAutoTick = 1;
 static int    gHintsActive;
+static int    gSeenGiven;        // `seen` lines: the hints are not what the user saw (replay.py --hints booster)
 static int    gVerbose;
 static double gCopyGBs = 3.5;     // copy speed of a move (2026-11-06 CoD: 494 MB in 139 ms)
 static double gFrag = 1.0;        // share of free memory in free 2 MB chunks
@@ -1296,7 +1298,7 @@ static Proc *focusedGame(void)
     int i;
 
     for (i = 0; i < gNumProcs; i++)
-        if ((VE_HINT_STATE(gProcs[i].hint) == VE_HINT_FG) && (gProcs[i].hint & VE_HINT_GAME_SIDE))
+        if ((VE_HINT_STATE(gProcs[i].seen) == VE_HINT_FG) && (gProcs[i].seen & VE_HINT_GAME_SIDE))
             return &gProcs[i];
     return NULL;
 }
@@ -1564,14 +1566,14 @@ static void accumulate(double toS)
     {
         Proc  *p = &gProcs[i];
         double sys = (double)sumKB(p, W_EVICT) / 1024.0;
-        NvU32  st = VE_HINT_STATE(p->hint);
+        NvU32  st = VE_HINT_STATE(p->seen);
 
         p->sysMBs += sys * dt;
         if (st == VE_HINT_FG)
         {
             p->sysFgMBs += sys * dt;
             p->fgS += dt;
-            if (p->hint & VE_HINT_GAME_SIDE)
+            if (p->seen & VE_HINT_GAME_SIDE)
             {
                 p->plFocusS += dt;
                 p->plSysMBs += sys * dt;
@@ -1678,6 +1680,24 @@ static NvU32 parseHint(const char *s)
         case 'h': return VE_HINT_HIDDEN;
         default:  return VE_HINT_UNKNOWN;
     }
+}
+
+// A hint line's state and flags: "f|v|h|- [inh] [other] [full] [launched]".
+static NvU32 parseHintLine(char **tok, int n)
+{
+    NvU32 h = parseHint(tok[2]);
+    int   i;
+
+    for (i = 3; i < n; i++)
+    {
+        if (strcmp(tok[i], "inh") == 0)        h |= VE_HINT_INHERITED;
+        else if (strcmp(tok[i], "other") == 0) h |= VE_HINT_OTHER_APP;
+#ifdef VE_HINT_FULLSCREEN
+        else if (strcmp(tok[i], "full") == 0)  h |= VE_HINT_FULLSCREEN;
+        else if (strcmp(tok[i], "launched") == 0) h |= VE_HINT_LAUNCHED_GAME;
+#endif
+    }
+    return h;
 }
 
 static double metric(const char *m, Proc *p)
@@ -1859,23 +1879,22 @@ static void runScenario(FILE *f)
         else if (strcmp(tok[0], "hint") == 0 && n >= 3)
         {
             Proc *p = getProc((NvU32)strtoul(tok[1], NULL, 10), NULL);
-            NvU32 h = parseHint(tok[2]);
-            int   i;
+            NvU32 h = parseHintLine(tok, n);
 
-            for (i = 3; i < n; i++)
-            {
-                if (strcmp(tok[i], "inh") == 0)        h |= VE_HINT_INHERITED;
-                else if (strcmp(tok[i], "other") == 0) h |= VE_HINT_OTHER_APP;
-#ifdef VE_HINT_FULLSCREEN
-                else if (strcmp(tok[i], "full") == 0)  h |= VE_HINT_FULLSCREEN;
-                else if (strcmp(tok[i], "launched") == 0) h |= VE_HINT_LAUNCHED_GAME;
-#endif
-            }
             if (VE_HINT_STATE(h) != VE_HINT_STATE(p->hint))
                 p->hintSwitches++;
             mapHint(p, VE_HINT_STATE(p->hint), VE_HINT_STATE(h));
             p->hint = h;
+            if (!gSeenGiven)
+                p->seen = h;
             gHintsActive = 1;
+        }
+        else if (strcmp(tok[0], "seen") == 0 && n >= 3)
+        {
+            Proc *p = getProc((NvU32)strtoul(tok[1], NULL, 10), NULL);
+
+            gSeenGiven = 1;
+            p->seen = parseHintLine(tok, n);
         }
         else if (strcmp(tok[0], "act") == 0 && n >= 4)
         {

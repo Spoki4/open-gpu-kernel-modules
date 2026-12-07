@@ -12,7 +12,19 @@ The recorded per-process vram/ram go along as `rec` lines, so
 minute). Marks of the recording become `mark` lines.
 
   replay.py RECORDING [--from HH:MM[:SS]] [--to HH:MM[:SS]] [-o FILE]
-            [--expect "HH:MM:SS METRIC PID OP VALUE"]...
+            [--expect "HH:MM:SS METRIC PID OP VALUE"]... [--hints MODE]
+
+--hints booster / booster-polled: what the driver would know if it took the
+focus from the dmem cgroup protection Valve's plasma-foreground-booster sets
+(dmem.low of the focused window's systemd unit) instead of a hint writer: the
+raised unit's game started by Steam, else its busiest process on the GPU, is
+"f" and the rest of the unit "v" (Steam and every game it started share one
+unit; the policy has one focus), every other process has no hint (no visible, hidden or
+fullscreen), Steam's launcher is still seen. "booster-polled": nothing tells
+the driver when dmem.low changes, so it sees the change at its next timer
+step instead of at once. "none": no hint writer at all (the policy stays
+off). The metrics stay on what the user saw (`seen` lines: the recorded
+hints).
 
 --expect adds a check at that wall-clock time (sim.c `expect`): a clip of a
 recording with the behaviour it should have had becomes a test.
@@ -37,6 +49,18 @@ PROC = re.compile(r"\s(\d+\.\d+): vidmem_proc: pid=(\d+) comm=(.*?) vram_mb=(\d+
                   r"submit_s=(\d+) never=(\d)")
 MAKEROOM = re.compile(r"\s(\d+\.\d+): vidmem_makeroom: pid=(\d+) comm=(.*?) kb=(\d+) .*?level=3")
 TICK = re.compile(r"\s(\d+\.\d+): vidmem_tick: .*?avail_mb=(\d+) .*?trigger=(\w+)")
+
+
+# Steam's own processes; with every game it starts (Steam's launcher above
+# them) they run in Steam's one systemd unit, so the booster raises them all.
+STEAM_COMMS = {"steam", "steamwebhelper", "gameoverlayui", "reaper", "fossilize_repla", "pv-adverb"}
+
+
+def unit_of(p):
+    """The systemd unit the booster would write dmem.low of. Not recorded: Steam
+    and the games it started share one; any other process is taken as its own
+    app's unit (its helpers inherit its hint in the recording already)."""
+    return "steam" if (p["comm"] in STEAM_COMMS or p["inh"] & 8) else p["pid"]
 
 
 def find_recording(arg):
@@ -82,6 +106,7 @@ def main():
     ap.add_argument("--to")
     ap.add_argument("-o", "--out")
     ap.add_argument("--expect", action="append", default=[])
+    ap.add_argument("--hints", choices=("recorded", "booster", "booster-polled", "none"), default="recorded")
     a = ap.parse_args()
 
     rec = find_recording(a.recording)
@@ -133,6 +158,11 @@ def main():
     def elig(p):
         return (p["elig"] / p["vram"]) if p["vram"] else 0.0
 
+    booster = a.hints != "recorded"
+    if booster:
+        w(f"# --hints {a.hints}: the driver's hints as dmem.low of the focused unit would give them\n")
+    last_seen, policy_hint = {}, {}
+
     for i, (t, avail, trig, procs) in enumerate(steps):
         tracked = {p["pid"] for p in procs}
         while comps and comps[0][0] <= t:
@@ -145,6 +175,20 @@ def main():
             w(f"at {mt - t0:.3f}\n" + (f"mark {text}\n" if text else f"expect {check}\n"))
         w(f"at {t - t0:.3f}\n")
         # The inputs of this step: window hints and GPU activity.
+        if booster:
+            # What the user saw goes to the metrics at once; the driver's hints
+            # follow the booster's unit, and with polling only at a timer step.
+            focused_units = {unit_of(p) for p in procs if p["hint"] == "f"}
+            if a.hints == "none":
+                policy_hint = {}
+            elif a.hints == "booster" or trig != "hints":
+                # The policy has one focus: of the raised unit, the driver would
+                # take a game Steam started, else the busiest on the GPU; the
+                # rest of the unit is shown with it (Steam beside its game).
+                unit = [p for p in procs if unit_of(p) in focused_units]
+                fg = max(unit, key=lambda p: (p["inh"] & 8 != 0, p["samples"], p["vram"]))["pid"] if unit else 0
+                policy_hint = {p["pid"]: ("f" if p["pid"] == fg else "v" if unit_of(p) in focused_units else "-") +
+                               (" launched" if p["inh"] & 8 else "") for p in procs}
         for p in procs:
             pid = p["pid"]
             declare(p, i == 0)
@@ -152,7 +196,12 @@ def main():
                   (" full" if p["inh"] & 4 else "") + (" launched" if p["inh"] & 8 else ""))
             idle = "-" if p["idle"] >= 4294967295 else str(p["idle"])
             last = last_in.get(pid, {})
-            if last.get("st") != st:
+            if booster:
+                if last_seen.get(pid) != st:
+                    w(f"seen {pid} {st}\n")
+                    last_seen[pid] = st
+                st = policy_hint.get(pid, last.get("st", "-"))
+            if last.get("st") != st and not (a.hints == "none" and st == "-"):
                 w(f"hint {pid} {st}\n")
             if (last.get("idle"), last.get("samples")) != (idle, p["samples"]):
                 w(f"act {pid} {idle} {p['samples']}\n")
@@ -161,9 +210,14 @@ def main():
                 w(f"place {pid} {p['vram']} {p['ram']} {elig(p):.2f}\n")
                 last_total[pid] = p["vram"] + p["ram"]
         for pid in [x for x in last_in if x not in {p["pid"] for p in procs}]:
-            w(f"hint {pid} -\n")
+            if a.hints != "none":
+                w(f"hint {pid} -\n")
+            if booster:
+                w(f"seen {pid} -\n")
+                last_seen.pop(pid, None)
             del last_in[pid]
-        w("step\n")
+        if not (a.hints == "booster-polled" and trig == "hints"):
+            w("step\n")
         for p in procs:
             w(f"rec {p['pid']} {p['vram']} {p['ram']}\n")
         # What each process allocates or frees until the next step, spread over

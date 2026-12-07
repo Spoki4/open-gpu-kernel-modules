@@ -10,7 +10,7 @@ before it goes to the test VM and the host.
 make                       # ./sim
 ./run-tests.sh [-v]        # every scenario in scenarios/
 ./sim [-v] [-cmp PID[,PID]] [-set KNOB=VALUE]... [-map FILE] SCENARIO
-./replay.py RECORDING [--from HH:MM[:SS]] [--to HH:MM[:SS]] [--expect "HH:MM:SS METRIC PID OP VALUE"]... [-o FILE]
+./replay.py RECORDING [--from HH:MM[:SS]] [--to HH:MM[:SS]] [--expect "HH:MM:SS METRIC PID OP VALUE"]... [--hints MODE] [-o FILE]
 ```
 
 `-v` prints every move (who, how much, why, for whom, how long) and the
@@ -90,6 +90,7 @@ One command per line, `#` starts a comment. Times are seconds from the start.
 | `set KNOB VALUE` | `card_gb` (the card's memory: headroom, low, high and the compaction run in proportion, as the driver sets them at load; the defaults are a 12 GB card's; knobs set after it win), `fg_headroom`, `bg_cushion`, `auto`, `low`, `high` (policy registry knobs), `fg_own` (problem #7, 1/0), `copy_gbs`, `frag`, `longest` (MB, longest free run: a bigger contiguous allocation comes back from sysmem only into a window the policy had cleared; 0: no limit), `autotick` (policy step every 2 s, default 1), `hints`, `layout` (1: allocations have places), `compact` (MB, the free run compaction keeps), `compact_big` (0: compaction moves allocations of 32 MB at most, as before problem #17), `compact_whole` (0: the compaction window is charged for the frames inside it only, as before), `compact_game_last` (0: a game's memory counts as anybody's for a compaction window, as before 2026-11-16), `place_top` (0: every allocation takes the lowest free chunks; 1, the default: non-contiguous ones from the top, as the driver), `place_sides` (0: next to a game the others' memory is placed from the top too, as before), `game_gives` (1: a focused app that is not a game may move a visible game out, as before 2026-11-16) |
 | `proc PID NAME [old] [never] [exempt] [chunk=MB]` | a process; `old`: seen long before the start; kwin_wayland/Xwayland are the compositor |
 | `hint PID f\|v\|h\|- [inh] [other] [full] [launched]` | window hint (focused, visible, hidden, none), inherited from a parent (of another app), has a fullscreen window, started by Steam/GameMode |
+| `seen PID f\|v\|h\|- [flags]` | what the user saw, as `hint` takes it: from the first `seen` line on, the metrics (focused, visible, the player's game) follow these and the policy follows `hint` (replay.py `--hints`); without any, both follow `hint` |
 | `act PID IDLE_S\|- SAMPLES` | GPU activity: seconds since its last work (`-` never), engine samples in the last ~10 s |
 | `alloc PID MB [n=COUNT] [fixed] [contig]` | allocations through the driver's path; `fixed`: not movable |
 | `free PID MB` | frees the newest first |
@@ -117,6 +118,14 @@ step, each process's growth spread over the time to the next step,
 compositor requests of untracked processes, the recording's marks, and the
 recorded vram/ram for `-cmp`. `--expect` adds checks at wall-clock times, so
 a clip of a session with the behaviour it should have had is a test.
+
+`--hints` replays the session with other hints than the hint writer gave,
+while the metrics keep to the recorded windows (`seen`): `booster`, what the
+driver would know from the dmem cgroup protection Valve's
+plasma-foreground-booster sets (only the focused window's systemd unit, Steam
+and its games being one unit, no visible, hidden or fullscreen);
+`booster-polled`, the same seen at the next timer step only (nothing tells a
+driver that `dmem.low` changed); `none`, no hint writer (the policy off, the allocation fixes still on).
 
 How close it gets (20261106_112014, CoD, 1 h 40 min in 0.05 s): footprints
 match by construction; what is moved out follows the recording in the big
