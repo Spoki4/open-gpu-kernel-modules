@@ -167,6 +167,26 @@ void nv_set_max_sysmem_address(void)
     nv_max_sysmem_address = (global_max_pfn << PAGE_SHIFT) - 1;
 }
 
+/*
+ * Local patch (problem #18): system pages for vidmem eviction. An eviction
+ * allocates its sysmem copy while RM's API and GPU locks are held, and every
+ * GPU client, the compositor included, waits for them. A high-order (2 MB)
+ * allocation with __GFP_RETRY_MAYFAIL compacts RAM inside the call when RAM
+ * is fragmented: 0.2-0.8 s there. The evicting thread is marked for the
+ * time of its allocation (nv_sysalloc_nowait()): it gets what the page pool
+ * and the free lists hold, no direct reclaim or compaction (kswapd and
+ * kcompactd are woken), and fails fast otherwise. What it could not get is
+ * put into the pool by nv_sysalloc_prefill() on a queue of its own, outside
+ * the RM locks, for the next attempt; the pool's shrinker gives it back under
+ * memory pressure.
+ */
+static struct task_struct *nv_sysalloc_nowait_task;
+
+void nv_sysalloc_nowait(NvBool on)
+{
+    WRITE_ONCE(nv_sysalloc_nowait_task, on ? current : NULL);
+}
+
 static unsigned int nv_compute_gfp_mask(
     nv_state_t *nv,
     nv_alloc_t *at
@@ -195,6 +215,13 @@ static unsigned int nv_compute_gfp_mask(
     }
 
     gfp_mask |= __GFP_RETRY_MAYFAIL;
+
+    // Local patch (#18): an eviction under the RM locks does not wait.
+    if ((at->order > 0) && (READ_ONCE(nv_sysalloc_nowait_task) == current))
+    {
+        gfp_mask &= ~(__GFP_DIRECT_RECLAIM | __GFP_RETRY_MAYFAIL);
+        gfp_mask |= __GFP_NORETRY;
+    }
 
     /*
      * __GFP_ACCOUNT is used to track/account for allocations with cgroups. The first attempt
@@ -809,6 +836,9 @@ nv_mem_pool_free_pages
     return NV_OK;
 }
 
+static void nv_sysalloc_prefill_start(void);
+static void nv_sysalloc_prefill_stop(void);
+
 int nv_init_page_pools(void)
 {
     int node_id;
@@ -832,6 +862,7 @@ int nv_init_page_pools(void)
         }
     }
 
+    nv_sysalloc_prefill_start();     // local patch (#18)
     return 0;
 }
 
@@ -839,6 +870,8 @@ void nv_destroy_page_pools(void)
 {
     int node_id;
     unsigned int order;
+
+    nv_sysalloc_prefill_stop();      // local patch (#18)
 
     for_each_node_state(node_id, N_MEMORY)
     {
@@ -861,6 +894,198 @@ static nv_page_pool_t *nv_mem_pool_get(int node_id, unsigned int order)
         return NULL;
 
     return sysmem_page_pools[node_id][order];
+}
+
+//
+// Local patch (#18): the pool filled outside the RM locks for evictions that
+// could not get pages without waiting. One request at a time: the target is
+// raised by each request, the worker allocates (direct reclaim and compaction
+// allowed: it holds no RM lock) until the pool of that order holds it, then
+// forgets it. Pages go to the clean list zeroed, as the pool's own scrubber
+// leaves them. A queue of its own: nv_kthread_q runs RM's work items, which
+// must not wait behind a compaction.
+//
+#define NV_SYSALLOC_PREFILL_MAX_BYTES (1024ULL << 20)
+
+static struct
+{
+    spinlock_t          lock;
+    nv_kthread_q_item_t item;
+    NvBool              queued;
+    NvBool              stopping;
+    unsigned int        order;
+    unsigned long       target;     // pool entries (pages of `order`) wanted
+} nv_sysalloc_prefill_state = {
+    .lock = __SPIN_LOCK_UNLOCKED(nv_sysalloc_prefill_state.lock),
+    .stopping = NV_TRUE,        // until nv_init_page_pools() starts the queue
+};
+
+static nv_kthread_q_t nv_sysalloc_q;
+
+// A failed page is tried again after a pause (reclaim and swap-out may still
+// be on their way) up to this many times in a row before the fill stops.
+#define NV_SYSALLOC_PREFILL_TRIES 20
+
+static void nv_sysalloc_prefill_worker(void *arg)
+{
+    unsigned int failed = 0;
+
+    for (;;)
+    {
+        unsigned long target, owned;
+        unsigned int order;
+        nv_page_pool_t *pool;
+        nv_page_pool_entry_t *entry;
+        unsigned long virt_addr;
+        struct page *page;
+
+        spin_lock(&nv_sysalloc_prefill_state.lock);
+        target = nv_sysalloc_prefill_state.target;
+        order  = nv_sysalloc_prefill_state.order;
+        if (nv_sysalloc_prefill_state.stopping || target == 0)
+        {
+            nv_sysalloc_prefill_state.target = 0;
+            nv_sysalloc_prefill_state.queued = NV_FALSE;
+            spin_unlock(&nv_sysalloc_prefill_state.lock);
+            return;
+        }
+        spin_unlock(&nv_sysalloc_prefill_state.lock);
+
+        // The pool may hold enough already (pages freed back since the request).
+        pool = nv_mem_pool_get(numa_mem_id(), order);
+        if (pool != NULL && os_acquire_mutex(pool->lock) == NV_OK)
+        {
+            owned = pool->pages_owned;
+            os_release_mutex(pool->lock);
+            if (owned >= target)
+                break;
+        }
+
+        page = alloc_pages_node(numa_mem_id(),
+                                NV_GFP_KERNEL | __GFP_RETRY_MAYFAIL | __GFP_COMP | __GFP_ZERO,
+                                order);
+        if (page == NULL)
+        {
+            if (++failed >= NV_SYSALLOC_PREFILL_TRIES)
+                break;  // no memory: the next request tries again
+            msleep(25);
+            continue;
+        }
+        failed = 0;
+        pool = nv_mem_pool_get(page_to_nid(page), order);
+        if (pool == NULL)
+        {
+            __free_pages(page, order);
+            break;
+        }
+        virt_addr = (unsigned long)page_address(page);
+
+        NV_KZALLOC(entry, sizeof(*entry));
+        if (entry == NULL)
+        {
+            __free_pages(page, order);
+            break;
+        }
+        entry->virt_addr = virt_addr;
+
+        if (os_acquire_mutex(pool->lock) != NV_OK)
+        {
+            NV_KFREE(entry, sizeof(*entry));
+            __free_pages(page, order);
+            break;
+        }
+        list_add(&entry->list_node, &pool->clean_list);
+        pool->pages_owned++;
+        owned = pool->pages_owned;
+        os_release_mutex(pool->lock);
+        nv_mem_pool_mod_misc_reclaimable(pool, 1);
+
+        if (owned >= target)
+        {
+            spin_lock(&nv_sysalloc_prefill_state.lock);
+            if (nv_sysalloc_prefill_state.target <= owned)
+                nv_sysalloc_prefill_state.target = 0;
+            spin_unlock(&nv_sysalloc_prefill_state.lock);
+        }
+    }
+
+    spin_lock(&nv_sysalloc_prefill_state.lock);
+    nv_sysalloc_prefill_state.target = 0;
+    nv_sysalloc_prefill_state.queued = NV_FALSE;
+    spin_unlock(&nv_sysalloc_prefill_state.lock);
+}
+
+//
+// Ask for `bytes` of pages of `page_size` to be in the pool. Called by RM
+// (locks held or not); never sleeps.
+//
+void nv_sysalloc_prefill(NvU64 bytes, NvU64 page_size)
+{
+    unsigned int order;
+    unsigned long want;
+    NvBool queue = NV_FALSE;
+
+    if (page_size <= PAGE_SIZE || bytes == 0)
+        return;         // single pages: the kernel's own reclaim handles them
+    order = get_order(page_size);
+    if (nv_mem_pool_get(numa_mem_id(), order) == NULL)
+        return;
+    bytes = min_t(NvU64, bytes, NV_SYSALLOC_PREFILL_MAX_BYTES);
+    want = (unsigned long)((bytes + page_size - 1) / page_size);
+
+    spin_lock(&nv_sysalloc_prefill_state.lock);
+    if (!nv_sysalloc_prefill_state.stopping)
+    {
+        if (nv_sysalloc_prefill_state.queued && nv_sysalloc_prefill_state.order != order)
+        {
+            // Another order is being filled: that one first, this one next time.
+        }
+        else
+        {
+            // Pending requests add up (each is an allocation that failed);
+            // a new round starts from this one. The worker counts what the
+            // pool already holds.
+            nv_sysalloc_prefill_state.order = order;
+            if (nv_sysalloc_prefill_state.queued)
+                want += nv_sysalloc_prefill_state.target;
+            nv_sysalloc_prefill_state.target =
+                min_t(unsigned long, want, NV_SYSALLOC_PREFILL_MAX_BYTES / page_size);
+            if (!nv_sysalloc_prefill_state.queued)
+            {
+                nv_sysalloc_prefill_state.queued = NV_TRUE;
+                queue = NV_TRUE;
+            }
+        }
+    }
+    spin_unlock(&nv_sysalloc_prefill_state.lock);
+
+    if (queue)
+        nv_kthread_q_schedule_q_item(&nv_sysalloc_q, &nv_sysalloc_prefill_state.item);
+}
+
+static void nv_sysalloc_prefill_start(void)
+{
+    if (nv_kthread_q_init(&nv_sysalloc_q, "nv_sysalloc_q") != 0)
+        return;         // no prefill: evictions fail fast and try again later
+    nv_kthread_q_item_init(&nv_sysalloc_prefill_state.item, nv_sysalloc_prefill_worker, NULL);
+    spin_lock(&nv_sysalloc_prefill_state.lock);
+    nv_sysalloc_prefill_state.stopping = NV_FALSE;
+    spin_unlock(&nv_sysalloc_prefill_state.lock);
+}
+
+// Before the pools go: no new fill, and the running one ends (it checks
+// `stopping` before each page; the stop waits for it).
+static void nv_sysalloc_prefill_stop(void)
+{
+    NvBool started;
+
+    spin_lock(&nv_sysalloc_prefill_state.lock);
+    started = !nv_sysalloc_prefill_state.stopping;
+    nv_sysalloc_prefill_state.stopping = NV_TRUE;
+    nv_sysalloc_prefill_state.target = 0;
+    spin_unlock(&nv_sysalloc_prefill_state.lock);
+    if (started)
+        nv_kthread_q_stop(&nv_sysalloc_q);
 }
 
 static void nv_account_mm_free_work(struct work_struct *work)

@@ -350,6 +350,7 @@ cd local/tests
 ./headroom-test.sh             # a focused game's headroom comes in pieces with pauses between them
 ./born-test.sh                 # a hidden app's buffers created in sysmem: no regmap.c assertion
 ./scrubwait-test.sh            # a contiguous buffer remade after two were freed waits for one scrub, not two
+./sysalloc-test.sh             # a move to sysmem with RAM in pieces or swapping does not reclaim under the locks (#18)
 ./hintsoff-test.sh             # with the window hints gone, what the policy moved out comes back
 ./suspend-test.sh [hibernate]  # memory in sysmem survives a suspend and resume of the driver (idea I11)
 ./hint-writers-test.sh         # on the host, no GPU: the hint writers on headless sway, niri, GNOME, Openbox,

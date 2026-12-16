@@ -738,6 +738,17 @@ void osVidmemTrace(NvU32 type, NvU32 pid, const NvU64 *pArgs)
     os_vidmem_trace(type, pid, pArgs);
 }
 
+// Local patch (#18): system pages for an eviction, see nv_sysalloc_nowait().
+void osVidmemSysallocNowait(NvBool bOn)
+{
+    os_vidmem_sysalloc_nowait(bOn);
+}
+
+void osVidmemSysallocPrefill(NvU64 bytes, NvU64 pageSize)
+{
+    os_vidmem_sysalloc_prefill(bytes, pageSize);
+}
+
 void osGetCurrentProcessName(char *ProcName, NvU32 Length)
 {
     return os_get_current_process_name(ProcName, Length);

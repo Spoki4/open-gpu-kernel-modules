@@ -25,6 +25,7 @@
 #   headroom     headroom-test.sh    a focused game's headroom comes in pieces with pauses between them
 #   born         born-test.sh        a hidden app's buffers created in sysmem: no regmap.c assertion
 #   scrubwait    scrubwait-test.sh   a contiguous buffer remade after two were freed waits for one scrub, not two
+#   sysalloc     sysalloc-test.sh    a move to sysmem with RAM in pieces or swapping does not reclaim under the locks (#18)
 #   hintsoff     hintsoff-test.sh    with the window hints gone, what the policy moved out comes back
 #   suspend      suspend-test.sh     memory in sysmem survives a suspend and resume of the driver
 #   nvtest       vmtest.sh all       the whole bench (15 scenarios; S, #5-#13, R)
@@ -169,6 +170,7 @@ stage bounce 180 600 'BOUNCETEST PASS' "./bounce-test.sh"
 stage headroom 120 300 'HEADROOMTEST PASS' "./headroom-test.sh"
 stage born 120 300 'BORNTEST PASS' "./born-test.sh"
 stage scrubwait 120 300 'SCRUBWAITTEST PASS' "./scrubwait-test.sh"
+stage sysalloc 300 600 'SYSALLOCTEST PASS' "./sysalloc-test.sh"
 stage hintsoff 120 300 'HINTSOFFTEST PASS' "./hintsoff-test.sh"
 stage suspend 120 300 'SUSPENDTEST PASS' "./suspend-test.sh"
 if (( here )); then

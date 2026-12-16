@@ -168,12 +168,22 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
   an hour in Path of Exile 2 sessions (recordings 2026-12-12..15; 33 s of the
   game waiting in 225 min on 2026-12-14).
 - **Cause:** moving an allocation to sysmem allocates system pages as big as
-  its GPU pages (2 MB), with NVIDIA's `__GFP_RETRY_MAYFAIL`: with RAM
-  fragmented (zram swap 15-38 GB in use, 60 % of the kernel's compactions
-  failing) the kernel compacted inside the call, 0.2-0.8 s, while the RM API
-  and GPU locks were held. 92-96 % of the time of moves over 50 ms; 1394 such
-  allocations failed in the end on 2026-12-14.
-- **Fix:** in progress.
+  its GPU pages (2 MB, 64 KB), with NVIDIA's `__GFP_RETRY_MAYFAIL`: with RAM
+  full and in pieces (zram swap 15-38 GB in use, 60 % of the kernel's
+  compactions failing) the kernel swapped out and compacted inside the call,
+  0.2-0.8 s, while the RM API and GPU locks were held. 92-96 % of the time of
+  moves over 50 ms; 1394 such allocations failed in the end on 2026-12-14.
+- **Fix:** the evicting thread allocates without waiting
+  (nv_sysalloc_nowait in `kernel-open/nvidia/nv-vm.c`: no direct reclaim or
+  compaction for pages over 4 KB, kswapd woken): NVIDIA's page pool or the
+  free lists, or a fast failure. What it could not get is put into the pool
+  by a kernel thread of its own, outside the RM locks (nv_sysalloc_prefill,
+  retrying while reclaim catches up); the move is tried again at a later
+  step, and the pool's shrinker gives the pages back under memory pressure.
+  Test: `sysalloc-test.sh` (RAM in pieces; RAM full with swap on zram). On a
+  rented RTX 3060 Ti the old driver spent 115-594 ms per move allocating
+  under the locks and never moved the 1 GB app with the swap on zram; now
+  1-38 ms, and the app is moved within 8 s.
 
 ## #19 Chromium apps remaking big contiguous buffers
 

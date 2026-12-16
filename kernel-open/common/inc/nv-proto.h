@@ -57,6 +57,8 @@ NV_STATUS   nv_alloc_system_pages       (nv_state_t *, nv_alloc_t *);
 void        nv_free_system_pages        (nv_alloc_t *);
 int         nv_init_page_pools          (void);
 void        nv_destroy_page_pools       (void);
+void        nv_sysalloc_nowait          (NvBool);           // local patch (#18)
+void        nv_sysalloc_prefill         (NvU64, NvU64);     // local patch (#18)
 
 int         nv_uvm_init                 (void);
 void        nv_uvm_exit                 (void);

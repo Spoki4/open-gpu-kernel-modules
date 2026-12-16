@@ -1789,13 +1789,38 @@ _vidmemEvictBegin
     if (memdescGetFlag(pMemDesc, MEMDESC_FLAGS_USER_READ_ONLY))
         memdescSetFlag(pSys, MEMDESC_FLAGS_USER_READ_ONLY, NV_TRUE);
 
+    //
+    // Problem #18: the RM locks are held here, and every GPU client waits for
+    // them. Pages bigger than 4 KB come from NVIDIA's page pool or the free
+    // lists, without the kernel compacting RAM for them inside this call
+    // (0.2-0.8 s with RAM fragmented). What is missing is put into the pool
+    // outside the locks; the move is tried again at a later step.
+    //
     VE_PHASE_SKIP();
+    osVidmemSysallocNowait(NV_TRUE);
     memdescTagAlloc(status, NV_FB_ALLOC_RM_INTERNAL_OWNER_UNNAMED_TAG_141, pSys);
+    osVidmemSysallocNowait(NV_FALSE);
     VE_PHASE_END(VE_PH_SYSALLOC);
     if (status != NV_OK)
     {
-        NV_PRINTF(LEVEL_ERROR, "vidmem evict: sysmem alloc of %llu KB (pages %llu KB) failed: 0x%x\n",
-                  size >> 10, chunk >> 10, status);
+        static NvU64 lastLogNs, unlogged;
+        NvU64 nowNs = osGetMonotonicTimeNs();
+
+        if (chunk > RM_PAGE_SIZE)
+            osVidmemSysallocPrefill(NV_ALIGN_UP64(size, chunk), chunk);
+        // Expected now and then (the pool is being filled): once a minute.
+        if ((lastLogNs == 0) || (VE_AGO_NS(nowNs, lastLogNs) >= 60ULL * 1000000000ULL))
+        {
+            NV_PRINTF(LEVEL_ERROR, "vidmem evict: sysmem alloc of %llu KB (pages %llu KB) failed: 0x%x, "
+                      "%llu more since the last line; pool being filled\n",
+                      size >> 10, chunk >> 10, status, unlogged);
+            lastLogNs = nowNs;
+            unlogged  = 0;
+        }
+        else
+        {
+            unlogged++;
+        }
         memdescDestroy(pSys);
         goto fail_state;
     }

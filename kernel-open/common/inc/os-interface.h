@@ -93,6 +93,8 @@ void        NV_API_CALL  os_vidmem_trace                  (NvU32, NvU32, const N
 NvBool      NV_API_CALL  os_vidmem_trace_ext_on           (void); // local patch
 void        NV_API_CALL  os_vidmem_trace_ext              (NvU32, NvU32, NvU32, NvU32, const NvU32 *, NvU32); // local patch
 void        NV_API_CALL  os_vidmem_trace_pin              (NvU32, const char *, const NvU32 *, NvU32); // local patch
+void        NV_API_CALL  os_vidmem_sysalloc_nowait        (NvBool); // local patch (#18)
+void        NV_API_CALL  os_vidmem_sysalloc_prefill       (NvU64, NvU64); // local patch (#18)
 NV_STATUS   NV_API_CALL  os_get_current_thread            (NvU64 *);
 char*       NV_API_CALL  os_string_copy                   (char *, const char *);
 NvU32       NV_API_CALL  os_string_length                 (const char *);

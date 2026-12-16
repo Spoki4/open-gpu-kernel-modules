@@ -3834,3 +3834,14 @@ void* NV_API_CALL os_cgroup_get_from_fd(NvU32 fd) { return NULL; }
 void NV_API_CALL os_cgroup_put(void *cgroup) {}
 void NV_API_CALL os_cgroup_get(void *cgroup) {}
 #endif
+
+// Local patch (#18): system pages for vidmem eviction (nv-vm.c).
+void NV_API_CALL os_vidmem_sysalloc_nowait(NvBool on)
+{
+    nv_sysalloc_nowait(on);
+}
+
+void NV_API_CALL os_vidmem_sysalloc_prefill(NvU64 bytes, NvU64 page_size)
+{
+    nv_sysalloc_prefill(bytes, page_size);
+}

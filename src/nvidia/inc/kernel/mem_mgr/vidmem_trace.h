@@ -56,6 +56,10 @@ NvU64 portTimeGetUptimeNanosecondsHighPrecision(void);
 #define VMT_NOW() portTimeGetUptimeNanosecondsHighPrecision()
 
 NvBool osVidmemTraceOn(NvU32 type);
+// System pages for an eviction under the RM locks (problem #18): no waiting
+// for reclaim while on; ask for pool pages to be made ready without the locks.
+void   osVidmemSysallocNowait(NvBool bOn);
+void   osVidmemSysallocPrefill(NvU64 bytes, NvU64 pageSize);
 void   osVidmemTrace(NvU32 type, NvU32 pid, const NvU64 *pArgs);
 
 //
