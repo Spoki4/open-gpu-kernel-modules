@@ -522,26 +522,8 @@ allocations at a snapshot is not. It runs only when a snapshot is asked for
 
 ## Numbers cited in the code
 
-Comments and tests refer to the problems that led to a piece of code.
-
-| # | problem | seen as |
-|---|---|---|
-| 1 | a policy step held the RM locks ~20 ms every 2 s | WebGPU micro-stutter |
-| 2 | the recorder read the driver's status every 10 s and stalled it | stutter in every recording |
-| 3 | channel group leaked on GSP after a failed creation | plasmashell crash; no new GPU apps until reboot |
-| 4 | "can't update VA space" after an evict and restore in one step | errors in the kernel log |
-| 5 | slow copies on eviction (0.4 GB/s instead of ~10) | a game frozen for 0.9-1.6 s |
-| 6 | out and back in circles next to a game | 30-40 ms hitches |
-| 7 | the focused app is refused while a background game holds gigabytes | a WebGPU page died next to a game |
-| 8 | make-room tried on every small allocation | 4-11 ms under the locks |
-| 9 | an app moved out and back in the same step | hundreds of useless moves |
-| 10 | the focused game's memory stuck in sysmem for minutes | low fps until settings were lowered |
-| 11 | a failed restore first moved others out | useless moves, log noise |
-| 12 | room for the compositor's 32 MB took 284 MB from the game | a 0.5 s freeze |
-| 13 | new contexts failed in fragmented vidmem | xdg-desktop-portal crash |
-| 15 | Chrome's contiguous buffers: windows cleared at the game's cost, in a loop | freezes up to 1.5 s, 75 GB of copies in an evening |
-| 16 | fragmentation: 7 GB free, the longest piece under 1 GB | all of the above, later in a session |
-| 17 | compaction moved 32 MB allocations, a game holds blocks of 64-256 MB | 107 idle steps in five hours, Chrome denied contiguous buffers with 1-2 GB free |
+Comments and tests refer to the problems that led to a piece of code
+("problem #15"). Each problem, its cause and its fix: `PROBLEMS.md`.
 
 Rules (R): R1 focus > previously focused > visible > hidden, and nothing
 returns to visible windows while the focus lacks memory; R2 the focus may
