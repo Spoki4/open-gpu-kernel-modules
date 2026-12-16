@@ -243,7 +243,28 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
 ## #21 The game paused by moves of its memory
 
 - **Problem:** 20-67 pauses of the game per session, 5-14 of them over 16 ms,
-  up to ~60 ms.
-- **Cause:** background compaction and room for other apps' buffers move the
-  game's blocks inside vidmem with its channels stopped.
-- **Fix:** in progress.
+  up to ~60 ms (eight Path of Exile 2 sessions, 2026-12-12..15).
+- **Cause:** by the game's window state at the time: in focus 25 pauses in
+  all, the longest 12.7 ms; visible while the user was in another window
+  (Telegram, Chrome, Claude on the other monitor) 242, up to 60 ms; hidden 77,
+  up to 41 ms, mostly #20 (the overlay "covered" the game). A pause is one
+  move of a whole block (256-512 MB) inside vidmem with the game's channels
+  stopped: compaction (the game's memory already goes last) or room for the
+  focused app's contiguous buffers, which by the focus rule wins over a game
+  that is not in focus. Of the game's moves over 16 ms 38-45 % was the PMA
+  phase (512 MB: 24 ms copy, 26 ms PMA). On a rented RTX 3060 Ti
+  (move-test, 58 allocations a batch) the PMA phase was 41 ms a batch, of
+  which 22 ms was the driver's own search for the new place
+  (`_vidmemBestFitRange()`: every 64 KB frame of vidmem, both avoided ranges
+  tested on each, 0.38 ms a moved allocation) and 16 ms PMA's allocation.
+- **Fix:** the search goes a word of 64 frames at a time, the avoided ranges
+  marked taken first: 0.95 ms a batch instead of 22 (the same results, 200000
+  random maps compared with the old loop); move-test's moves took 4.1 s in
+  all instead of 5.0, the longest 150 ms instead of 174. Not taken:
+  placing moves in already scrubbed memory first: PMA 27 -> 6 ms a batch, but
+  the copy got slower by as much (the scrub then runs beside it on the copy
+  engine), 7 % in all, and it splits longer free runs. The trace's
+  vidmem_move has `pmanew_us` now, PMA's allocation of the new pages, so the
+  next recordings tell whether the host's 26 ms are that allocation (waiting
+  for a scrub) or the rest.
+

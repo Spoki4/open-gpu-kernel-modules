@@ -28,7 +28,8 @@
 
 // One evict (op=evict) or restore (op=restore) batch of process pid.
 // a: op(1 evict, 2 restore), why, bytes, allocs, failed, shared, channels,
-//    total ns, quiesce, sysmem alloc, copy, remap, pma, sysmem free (ns)
+//    total ns, quiesce, sysmem alloc, copy, remap, pma, sysmem free, and of
+//    pma the allocation of new vidmem pages (ns; problem #21)
 TRACE_EVENT(vidmem_move,
     TP_PROTO(u32 pid, const char *comm, const u64 *a),
     TP_ARGS(pid, comm, a),
@@ -49,6 +50,7 @@ TRACE_EVENT(vidmem_move,
         __field(u64, remap_us)
         __field(u64, pma_us)
         __field(u64, sysfree_us)
+        __field(u64, pmanew_us)
     ),
     TP_fast_assign(
         __entry->pid = pid;
@@ -67,15 +69,16 @@ TRACE_EVENT(vidmem_move,
         __entry->remap_us = a[11] / 1000;
         __entry->pma_us = a[12] / 1000;
         __entry->sysfree_us = a[13] / 1000;
+        __entry->pmanew_us = a[14] / 1000;
     ),
     TP_printk("op=%s pid=%u comm=%s why=%s kb=%llu allocs=%u failed=%u shared=%u channels=%u "
               "total_us=%llu quiesce_us=%llu sysalloc_us=%llu copy_us=%llu remap_us=%llu "
-              "pma_us=%llu sysfree_us=%llu",
+              "pma_us=%llu sysfree_us=%llu pmanew_us=%llu",
               (__entry->op == 1) ? "evict" : ((__entry->op == 2) ? "restore" : "move"), __entry->pid, __entry->comm,
               __print_symbolic(__entry->why, NV_VMT_WHY), __entry->kb, __entry->allocs,
               __entry->failed, __entry->shared, __entry->channels, __entry->total_us,
               __entry->quiesce_us, __entry->sysalloc_us, __entry->copy_us, __entry->remap_us,
-              __entry->pma_us, __entry->sysfree_us)
+              __entry->pma_us, __entry->sysfree_us, __entry->pmanew_us)
 );
 
 // Channels of process pid were off for paused_us (its GPU work stood still).

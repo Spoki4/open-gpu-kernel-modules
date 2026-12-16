@@ -251,6 +251,25 @@ enum
     VE_PH_QUIESCE, VE_PH_SYSALLOC, VE_PH_COPY, VE_PH_REMAP, VE_PH_PMA, VE_PH_SYSFREE, VE_PH_COUNT
 };
 static NvU64 _vidmemEvictPhaseNs[VE_PH_COUNT];
+//
+// Of VE_PH_PMA: the time in pmaAllocatePages() for the new vidmem pages of a
+// restore or a move inside vidmem (the trace's pmanew_us). Problem #21: on the
+// host PMA was 38-45 % of the game's moves over 16 ms, while on an idle test
+// GPU the allocation takes under 1 ms of a 256 MB move; this tells whether
+// the wait is in the allocation (for the scrub of freed pages) or in the
+// rest (BAR1 references, the free of the old pages).
+//
+static NvU64 _vidmemEvictPmaNewNs;
+
+static NV_STATUS
+_vidmemPmaAllocNew(PMA *pPma, NvLength pageCount, NvU64 pageSize, PMA_ALLOCATION_OPTIONS *pOpts, NvU64 *pPages)
+{
+    NvU64     t0 = VMT_NOW();
+    NV_STATUS status = pmaAllocatePages(pPma, pageCount, pageSize, pOpts, pPages);
+
+    _vidmemEvictPmaNewNs += VMT_NOW() - t0;
+    return status;
+}
 #define VE_PHASE_BEGIN() NvU64 _vePhaseT0 = VMT_NOW()
 #define VE_PHASE_END(ph)                                                      \
     do {                                                                    \
@@ -1960,7 +1979,7 @@ _vidmemRestoreBegin(OBJGPU *pGpu, MEMORY_DESCRIPTOR *pMemDesc, VIDMEM_EVICT_MAPR
     // Back to its owner's side of vidmem (vepPlaceLow()), as a new allocation of it would go.
     if (_vidmemRestoreLow && !pPmaInfo->bContig)
         allocOptions.flags |= PMA_ALLOCATE_LOCAL_BOTTOM_UP;
-    status = pmaAllocatePages(pPma, pPmaInfo->pageCount, pPmaInfo->pageSize, &allocOptions, pPages);
+    status = _vidmemPmaAllocNew(pPma, pPmaInfo->pageCount, pPmaInfo->pageSize, &allocOptions, pPages);
     if ((status != NV_OK) && bAllowBlock && _vidmemEvictBlockCanTake(pPma, pState->bytes))
     {
         //
@@ -1972,7 +1991,7 @@ _vidmemRestoreBegin(OBJGPU *pGpu, MEMORY_DESCRIPTOR *pMemDesc, VIDMEM_EVICT_MAPR
         if (vidmemWholeRange(pPma, allocOptions.alignment, &allocOptions.physBegin, &allocOptions.physEnd))
         {
             allocOptions.flags |= PMA_ALLOCATE_SPECIFY_ADDRESS_RANGE;
-            status = pmaAllocatePages(pPma, pPmaInfo->pageCount, pPmaInfo->pageSize, &allocOptions, pPages);
+            status = _vidmemPmaAllocNew(pPma, pPmaInfo->pageCount, pPmaInfo->pageSize, &allocOptions, pPages);
         }
     }
     if (status != NV_OK)
@@ -2099,6 +2118,42 @@ NvU64 *vidmemPmaUsedMap(PMA *pPma, NvU64 *pBase, NvU64 *pFrames, NvU64 *pLargest
 // and the longest free run of an idle desktop fell from 8.6 GB to 2 GB
 // (2026-11-10, nvtest fgprio failed on it). NV_FALSE: no single run fits.
 //
+//
+// Frames of [lo, hi) marked taken in a map from vidmemPmaUsedMap() (hi 0:
+// none; addresses, frames from base).
+//
+static void
+_vidmemMapMarkUsed(NvU64 *pUsed, NvU64 base, NvU64 frames, NvU64 lo, NvU64 hi)
+{
+    NvU64 fLo, fHi, f;
+
+    if ((hi == 0) || (hi <= base))
+        return;
+    fLo = (lo > base) ? ((lo - base + (1ULL << PMA_PAGE_SHIFT) - 1) >> PMA_PAGE_SHIFT) : 0;
+    fHi = (hi - base + (1ULL << PMA_PAGE_SHIFT) - 1) >> PMA_PAGE_SHIFT;
+    if (fHi > frames)
+        fHi = frames;
+    for (f = fLo; f < fHi; )
+    {
+        if (((f & 63) == 0) && (f + 64 <= fHi))
+        {
+            pUsed[f >> 6] = ~0ULL;
+            f += 64;
+            continue;
+        }
+        pUsed[f >> 6] |= 1ULL << (f & 63);
+        f++;
+    }
+}
+
+//
+// The scan goes a word of 64 frames at a time where they are all free or all
+// taken, with the avoided ranges marked taken first (problem #21: per frame,
+// testing both ranges on each, it took 0.38 ms a call on 8 GB, once per moved
+// allocation with the owner's channels stopped and the RM locks held: 22 ms
+// of a batch of 58 in move-test, more than PMA's own allocation; the same
+// result, 200000 random maps compared with the old loop).
+//
 static NvBool
 _vidmemBestFitRange(PMA *pPma, NvU64 bytes, NvU64 align, NvU64 aLo, NvU64 aHi, NvU64 bLo, NvU64 bHi,
                     NvU64 *pBegin, NvU64 *pEnd, NvU64 *pRegionBase)
@@ -2110,20 +2165,28 @@ _vidmemBestFitRange(PMA *pPma, NvU64 bytes, NvU64 align, NvU64 aLo, NvU64 aHi, N
     if (pUsed == NULL)
         return NV_FALSE;
     *pRegionBase = base;
-    for (f = 0; f <= frames; f++)
+    _vidmemMapMarkUsed(pUsed, base, frames, aLo, aHi);
+    _vidmemMapMarkUsed(pUsed, base, frames, bLo, bHi);
+    for (f = 0; f <= frames; )
     {
-        NvU64  addr = base + (f << PMA_PAGE_SHIFT);
-        NvBool bFree = (f < frames) && !((pUsed[f >> 6] >> (f & 63)) & 1) &&
-                       !((aHi != 0) && (addr >= aLo) && (addr < aHi)) &&
-                       !((bHi != 0) && (addr >= bLo) && (addr < bHi));
+        NvU64  word = (f < frames) ? pUsed[f >> 6] : ~0ULL;
+        NvBool bFree;
 
+        // A whole word that neither starts nor ends a run.
+        if (((f & 63) == 0) && (f + 64 <= frames) && ((word == 0) || (word == ~0ULL)) && ((word == 0) == bIn))
+        {
+            f += 64;
+            continue;
+        }
+        bFree = (f < frames) && !((word >> (f & 63)) & 1);
         if (bFree && !bIn)
         {
-            start = addr;
+            start = base + (f << PMA_PAGE_SHIFT);
             bIn   = NV_TRUE;
         }
         else if (!bFree && bIn)
         {
+            NvU64 addr = base + (f << PMA_PAGE_SHIFT);
             NvU64 lo = NV_ALIGN_UP64(start, align), hi = NV_ALIGN_DOWN64(addr, align);
 
             bIn = NV_FALSE;
@@ -2134,6 +2197,7 @@ _vidmemBestFitRange(PMA *pPma, NvU64 bytes, NvU64 align, NvU64 aLo, NvU64 aHi, N
                 *pEnd   = hi - 1;
             }
         }
+        f++;
     }
     portMemFree(pUsed);
     return best != NV_U64_MAX;
@@ -2222,7 +2286,7 @@ _vidmemRelocate
                                 aLo, aHi, bLo, bHi, &opt.physBegin, &opt.physEnd, &regionBase))
         {
             opt.flags |= PMA_ALLOCATE_SPECIFY_ADDRESS_RANGE;
-            status = pmaAllocatePages(pPma, pPmaInfo->pageCount, pPmaInfo->pageSize, &opt, pNewPages);
+            status = _vidmemPmaAllocNew(pPma, pPmaInfo->pageCount, pPmaInfo->pageSize, &opt, pNewPages);
         }
         if (aHi == 0)
         {
@@ -2258,7 +2322,7 @@ _vidmemRelocate
             if ((opt.physEnd <= opt.physBegin) || ((try != 0) && (aHi == 0)))
                 continue;
             opt.physEnd -= 1;
-            status = pmaAllocatePages(pPma, pPmaInfo->pageCount, pPmaInfo->pageSize, &opt, pNewPages);
+            status = _vidmemPmaAllocNew(pPma, pPmaInfo->pageCount, pPmaInfo->pageSize, &opt, pNewPages);
         }
     }
     VE_PHASE_END(VE_PH_PMA);
@@ -2463,6 +2527,7 @@ vidmemEvictRestoreOnAccess(Memory *pMemory)
         pChannels->vmtPid = (pOwner != NULL) ? pOwner->ProcID : 0;
     }
     portMemSet(_vidmemEvictPhaseNs, 0, sizeof(_vidmemEvictPhaseNs));
+    _vidmemEvictPmaNewNs = 0;
 
     _vidmemMapMove(2, pChannels->vmtPid, VMT_WHY_ACCESS);
     _vidmemEvictSetBusy(NV_TRUE);
@@ -2493,7 +2558,8 @@ vidmemEvictRestoreOnAccess(Memory *pMemory)
                                   VMT_NOW() - startNs,
                                   _vidmemEvictPhaseNs[VE_PH_QUIESCE], _vidmemEvictPhaseNs[VE_PH_SYSALLOC],
                                   _vidmemEvictPhaseNs[VE_PH_COPY], _vidmemEvictPhaseNs[VE_PH_REMAP],
-                                  _vidmemEvictPhaseNs[VE_PH_PMA], _vidmemEvictPhaseNs[VE_PH_SYSFREE] };
+                                  _vidmemEvictPhaseNs[VE_PH_PMA], _vidmemEvictPhaseNs[VE_PH_SYSFREE],
+                                  _vidmemEvictPmaNewNs };
             osVidmemTrace(VMT_MOVE, (pRmClient != NULL) ? pRmClient->ProcID : 0, a);
         }
         if ((status == NV_OK) || ((n & (n - 1)) == 0))
@@ -2778,6 +2844,7 @@ _vidmemEvictPidLocked
     pChannels->vmtOffNs = 0;
     pCompChannels->vmtOffNs = 0;
     portMemSet(_vidmemEvictPhaseNs, 0, sizeof(_vidmemEvictPhaseNs));
+    _vidmemEvictPmaNewNs = 0;
     // Fragmentation before the batch (VMT_FRAG after it, problem #16).
     bFrag = (mode != 0) && osVidmemTraceOn(VMT_FRAG) && _vidmemFragStats(pGpu, &fragBefore);
 
@@ -3156,7 +3223,8 @@ _vidmemEvictPidLocked
                               VMT_NOW() - startNs,
                               _vidmemEvictPhaseNs[VE_PH_QUIESCE], _vidmemEvictPhaseNs[VE_PH_SYSALLOC],
                               _vidmemEvictPhaseNs[VE_PH_COPY], _vidmemEvictPhaseNs[VE_PH_REMAP],
-                              _vidmemEvictPhaseNs[VE_PH_PMA], _vidmemEvictPhaseNs[VE_PH_SYSFREE] };
+                              _vidmemEvictPhaseNs[VE_PH_PMA], _vidmemEvictPhaseNs[VE_PH_SYSFREE],
+                              _vidmemEvictPmaNewNs };
         osVidmemTrace(VMT_MOVE, pid, a);
     }
     if (bFrag && ((moved != 0) || (failed != 0)))
