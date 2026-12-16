@@ -190,13 +190,27 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
 - **Problem:** parts of a Chrome page blank and flickering next to a game; the
   game waiting 127 s in a 7 h session behind TradingView (168 waits over
   16 ms, the longest 0.68 s).
-- **Cause:** Chrome and TradingView remake contiguous buffers of 100-130 MB
-  several times a second; each creation holds the API lock ~6.5 ms in PMA.
-  Next to a game the free memory is in pieces (800-1800 MB free, the longest
-  run 112-162 MB); make-room then refuses a window that the hints call hidden
-  or that failed a moment ago, and the app gets NV_ERR_NO_MEMORY (up to 844
-  times in a session), so the page part is not drawn.
-- **Fix:** in progress.
+- **Cause:** Chrome and TradingView remake scanout buffers of 100-130 MB
+  several times a second; NVKMS asks for them contiguous. Next to a game the
+  free memory is in pieces (800-1800 MB free, the longest run 112-162 MB), so
+  a new buffer either needs a window cleared or gets the run its predecessor
+  just freed. (a) After any app's make-room that found nothing, everybody's
+  was skipped for a second (one rest for all): on 2026-12-15 13:07-13:09
+  Chrome, in focus, had 245 buffers refused untried and 35 refused after a
+  try; the page part was not drawn. (b) A buffer placed in the run just
+  freed waits under the RM API lock for that run to be scrubbed: 3.7-6.5 ms
+  per buffer (0.02 ms when another free run holds it), and the game's RM
+  calls wait behind it.
+- **Fix:** (a) the rest after a fruitless make-room holds back only the app it
+  was for (a table of 16 requesters, `_veFruitlessNote()` in
+  `vidmem_evict_policy.c`): 200 ms for the window in focus, 5 s for any other
+  window while a game is in focus, 1 s otherwise. Tests:
+  `sim/scenarios/room-rest.scn`, `roomrest-test.sh` (on a rented RTX 3060 Ti
+  the old driver refused the focused app's 256 MB buffers 0.3 s after
+  another app's fruitless try in 2 of 3 runs; now it gets them, 5 of 5). (b) not changed: keeping a
+  second free run for such buffers next to a game means compaction steps,
+  i.e. pauses of the game (the 2026-11-16 choice, VIDMEM_EVICT_COMPACT_NEED_TIMES
+  1), and scrubbing is the copy engine's speed.
 
 ## #20 A see-through overlay hides the game
 

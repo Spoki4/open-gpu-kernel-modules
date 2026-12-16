@@ -1,0 +1,45 @@
+# A fruitless try to make room for one app does not turn away another
+# (problem #19). Host, 2026-12-15 13:07-13:09 (recording 20261215_110129):
+# Chrome in focus next to Path of Exile 2 on the other monitor remade its
+# 130 MB scanout buffers; 245 of its requests were turned away without a try
+# ("nothing could be moved a moment ago": one rest for everybody after any
+# fruitless try, here TradingView's), and parts of the page were blank.
+# Wanted: the rest after a fruitless try holds back only the app it was for;
+# the focused browser gets its window.
+cap 4828
+set layout 1
+set copy_gbs 10
+set fg_headroom 0            # the window is the subject, not the headroom
+set compact 0                # nor background compaction
+proc 1614 kwin_wayland old
+proc 2672 chrome old chunk=8
+proc 3686 spotify old
+proc 4100 tradingview old chunk=8
+proc 566609 PathOfExile old
+
+act 1614 0 4
+alloc 1614 250 n=5 fixed
+mark the session leaves the game's 256 MB blocks with the others' buffers and small holes between them
+mix n=16 566609 256 2672 8 3686 14 4100 8
+free 3686 99999              # free memory in holes of 14 MB, no run of 130 MB
+hint 566609 v full
+hint 3686 h
+hint 4100 v
+hint 2672 f
+act 566609 0 30
+act 2672 0 6
+act 4100 0 6
+act 3686 600 0
+step
+expect longest - <= 20
+
+mark the chart app on the other monitor asks for a buffer only a move of the game could make room for
+alloc 4100 190 contig
+at 0.2
+mark the focused browser asks for a 130 MB buffer a moment later
+alloc 2672 130 contig
+at 2
+expect denied 4100 >= 1          # the chart app's request found nothing
+expect denied 2672 == 0          # the browser was not turned away for it
+expect windows 2672 >= 1
+expect moved_out 566609 == 0     # nothing of the game went to sysmem

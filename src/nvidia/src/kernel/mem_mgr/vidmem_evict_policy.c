@@ -2205,22 +2205,65 @@ vepScaleToCard(NvU64 cardMB)
                                  VIDMEM_EVICT_COMPACT_RUN_MB);
 }
 
-// Nothing to move a moment ago: do not walk every client per allocation.
-static NvU64 _vidmemMakeRoomFruitlessNs;
+//
+// Nothing to move a moment ago: do not walk every client per allocation. Kept
+// per process that asked (problem #19): one rest for everybody turned the
+// focused browser away for a second after any app's fruitless try (host,
+// 2026-12-15 13:07-13:09: 245 of Chrome's buffers refused untried while it
+// was in focus, parts of the page blank). A process not in the table has no
+// rest; when the table is full the oldest entry goes.
+//
+#define VE_FRUITLESS_SLOTS 16
+static struct { NvU32 pid; NvU64 ns; } _veFruitless[VE_FRUITLESS_SLOTS];
+
+static NvU64
+_veFruitlessAt(NvU32 pid)
+{
+    NvU32 i;
+
+    for (i = 0; i < VE_FRUITLESS_SLOTS; i++)
+        if ((_veFruitless[i].ns != 0) && (_veFruitless[i].pid == pid))
+            return _veFruitless[i].ns;
+    return 0;
+}
+
+static void
+_veFruitlessNote(NvU32 pid, NvBool bOk, NvU64 nowNs)
+{
+    NvU32 i, slot = 0;
+
+    for (i = 0; i < VE_FRUITLESS_SLOTS; i++)
+    {
+        if ((_veFruitless[i].ns != 0) && (_veFruitless[i].pid == pid))
+        {
+            slot = i;
+            break;
+        }
+        if (_veFruitless[i].ns < _veFruitless[slot].ns)
+            slot = i;       // the free or the oldest one
+    }
+    _veFruitless[slot].pid = pid;
+    _veFruitless[slot].ns  = bOk ? 0 : nowNs;
+}
 
 //
-// How long after a fruitless make-room the next is not tried: a second, and
-// for a window that is not in focus while a game is five (host, 2026-11-15
-// 22:07: a make-room for Chrome on the other monitor held the locks 23 ms and
-// found nothing, the game waiting behind it).
+// How long after its fruitless make-room a process's next is not tried: a
+// second; for a window that is not in focus while a game is, five (host,
+// 2026-11-15 22:07: a make-room for Chrome on the other monitor held the locks
+// 23 ms and found nothing, the game waiting behind it); for the window in
+// focus 200 ms, the user is looking at what it draws (a try that finds
+// nothing holds the locks ~5 ms: 2.5 % of the time at most, while no game is
+// in focus).
 //
 static NvBool
 _veMakeRoomRested(NvU32 pid, NvU64 nowNs)
 {
-    NvU64 restNs = (_vidmemFgIsGame && (VE_HINT_STATE(_vidmemHint(pid, NULL)) != VE_HINT_FG)) ?
-                   5000000000ULL : 1000000000ULL;
+    NvU32 state = VE_HINT_STATE(_vidmemHint(pid, NULL));
+    NvU64 at = _veFruitlessAt(pid);
+    NvU64 restNs = (state == VE_HINT_FG) ? 200000000ULL :
+                   (_vidmemFgIsGame ? 5000000000ULL : 1000000000ULL);
 
-    return (_vidmemMakeRoomFruitlessNs == 0) || (VE_AGO_NS(nowNs, _vidmemMakeRoomFruitlessNs) >= restNs);
+    return (at == 0) || (VE_AGO_NS(nowNs, at) >= restNs);
 }
 
 static NvBool _veMakeRoomAllowed(NvU32 pid, NvBool bContig);
@@ -2334,7 +2377,7 @@ vepMakeRoomRun(OBJGPU *pGpu, NvU32 pid, NvU64 size, NvU64 headroomMB, const char
         }
     }
     _vidmemEvictUpdateReclaimable(pProcs, count, nowNs);
-    _vidmemMakeRoomFruitlessNs = bOk ? 0 : nowNs;
+    _veFruitlessNote(pid, bOk, nowNs);
     if (bOk)
         _vidmemLastPressureNs = nowNs;
 
@@ -2648,6 +2691,6 @@ vepMakeRoomPlaceRun(OBJGPU *pGpu, NvU32 pid, NvU64 size, NvBool bContig, NvU64 a
     // the clients for nothing (nvtest focus, 2026-11-06).
     //
     bOk = bOk && (*pMovedMB != 0);
-    _vidmemMakeRoomFruitlessNs = bOk ? 0 : osGetMonotonicTimeNs();
+    _veFruitlessNote(pid, bOk, osGetMonotonicTimeNs());
     return bOk;
 }
