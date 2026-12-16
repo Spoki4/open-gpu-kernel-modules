@@ -282,11 +282,13 @@ typedef struct { int x, y, w, h; } Rect;
 // before looking at what covers it. opaque: hides what is below (a normal or
 // fullscreen window with no translucency; menus, docks, translucent windows
 // cover nothing). full: fullscreen, or an unmanaged window over a monitor
-// (unmanaged). k1..k3: the sort key that puts it in stacking order.
+// (unmanaged). role: an unmanaged window with a window role (WM_WINDOW_ROLE,
+// which Chromium and Electron set and games do not). k1..k3: the sort key
+// that puts it in stacking order.
 typedef struct {
     long pid;
     Rect r;
-    int shown, opaque, full, focus, unmanaged;
+    int shown, opaque, full, focus, unmanaged, role;
     long k1, k2, k3;
     char label[48];
 } Win;
@@ -408,6 +410,36 @@ static int over_monitor(Rect r, const Scene *s)
     return 0;
 }
 
+// An unmanaged window over a monitor with a window role, or that lies over a
+// shown fullscreen window of another process (90 % of it over that window),
+// is an overlay, not a game of its own (problem #20: exiled-exchange-2, a
+// trade overlay that stays mapped over the whole screen, was taken for the
+// game on top: Path of Exile 2 "hidden" while it ran, the window in focus
+// "hidden" with the game closed): it covers nothing, is not the focus and
+// gets no "g".
+static void mark_overlays(Scene *s)
+{
+    for (int i = 0; i < s->n; i++) {
+        Win *w = &s->w[i];
+        if (!w->unmanaged) continue;
+        double area = (double)w->r.w * w->r.h;
+        int over = w->role;
+        for (int j = 0; j < i && area > 0 && !over; j++) {
+            const Win *o = &s->w[j];
+            Rect c;
+            if (o->unmanaged || !o->full || !o->shown || o->pid == w->pid) continue;
+            if (clip(w->r, o->r, &c) && (double)c.w * c.h >= BIG * area)
+                over = 1;
+        }
+        if (over) {
+            char was[sizeof(w->label)];
+            memcpy(was, w->label, sizeof(was));
+            w->unmanaged = w->full = w->opaque = 0;
+            snprintf(w->label, sizeof(w->label), "overlay:%.38s", was);
+        }
+    }
+}
+
 typedef struct { long pid; int st, g; } Entry;
 
 static int cmp_entry(const void *a, const void *b)
@@ -418,8 +450,9 @@ static int cmp_entry(const void *a, const void *b)
 
 // The snapshot for windows in stacking order (bottom to top): text to write
 // (malloc'd), and with --debug one line of each window's share.
-static char *table(const Scene *s)
+static char *table(Scene *s)
 {
+    mark_overlays(s);
     double *share = xmalloc(sizeof(double) * (size_t)(s->n + 1));
     for (int i = 0; i < s->n; i++)
         share[i] = s->w[i].shown ? share_of(s, i) : -1.0;
@@ -953,12 +986,12 @@ static int niri_open(Backend *b, const char *path)
 // over 90 % of a monitor is a fullscreen game (not in the client list).
 
 enum { A_CLIENT_LIST, A_ACTIVE, A_CUR_DESK, A_WM_DESK, A_PID, A_STATE, A_HIDDEN, A_FULLSCREEN,
-       A_TYPE, A_NORMAL, A_DIALOG, A_OPACITY, A_N };
+       A_TYPE, A_NORMAL, A_DIALOG, A_OPACITY, A_ROLE, A_N };
 static const char *atom_names[A_N] = {
     "_NET_CLIENT_LIST", "_NET_ACTIVE_WINDOW", "_NET_CURRENT_DESKTOP", "_NET_WM_DESKTOP",
     "_NET_WM_PID", "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_FULLSCREEN",
     "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DIALOG",
-    "_NET_WM_WINDOW_OPACITY",
+    "_NET_WM_WINDOW_OPACITY", "WM_WINDOW_ROLE",
 };
 
 static const char *x11_compositors[] = {
@@ -993,9 +1026,14 @@ static int xprop32(Backend *b, xcb_window_t w, xcb_atom_t a, uint32_t **v)
     return n;
 }
 
-static long x11_pid(Backend *b, xcb_window_t w)
+// The pid of window w's client. Kept per window while it is a client of the
+// window manager (dropped with the client list); fresh: not kept, for
+// unmanaged windows, which the client list does not show going away (a new
+// client gets the window ids of one that quit: the second override-redirect
+// window of a test took the first one's pid).
+static long x11_pid_of(Backend *b, xcb_window_t w, int fresh)
 {
-    for (int i = 0; i < b->npid; i++)
+    for (int i = 0; !fresh && i < b->npid; i++)
         if (b->pid_w[i] == w) return b->pid_p[i];
     uint32_t *v;
     long pid = -1;
@@ -1014,7 +1052,7 @@ static long x11_pid(Backend *b, xcb_window_t w)
             free(r);
         }
     }
-    if (pid > 0) {                      // stays for the window's life
+    if (pid > 0 && !fresh) {            // stays for the window's life
         if (b->npid == b->cappid) {
             b->cappid = b->cappid ? b->cappid * 2 : 64;
             b->pid_w = xrealloc(b->pid_w, sizeof(uint32_t) * (size_t)b->cappid);
@@ -1025,6 +1063,8 @@ static long x11_pid(Backend *b, xcb_window_t w)
     }
     return pid;
 }
+
+static long x11_pid(Backend *b, xcb_window_t w) { return x11_pid_of(b, w, 0); }
 
 static int has(const uint32_t *v, int n, uint32_t x)
 {
@@ -1127,7 +1167,7 @@ static int x11_scene(Backend *b, Scene *s)
         Rect r = { g->x, g->y, g->width, g->height };
         free(g);
         if (!over_monitor(r, s)) continue;
-        long pid = x11_pid(b, stack[i]);
+        long pid = x11_pid_of(b, stack[i], 1);
         char comm[32];
         if (pid <= 0) continue;
         comm_of(pid, comm, sizeof(comm));
@@ -1138,6 +1178,10 @@ static int x11_scene(Backend *b, Scene *s)
         snprintf(label, sizeof(label), "or:0x%x", stack[i]);
         Win *w = add_win(s, pid, r, label);
         w->full = w->unmanaged = 1;
+        xcb_get_property_reply_t *role = xcb_get_property_reply(
+            b->c, xcb_get_property(b->c, 0, stack[i], b->A[A_ROLE], XCB_GET_PROPERTY_TYPE_ANY, 0, 64), NULL);
+        w->role = role && role->type != XCB_NONE && xcb_get_property_value_length(role) > 0;
+        free(role);
         w->k1 = i;
     }
     // Forget windows that are gone.

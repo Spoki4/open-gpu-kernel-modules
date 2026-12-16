@@ -285,9 +285,22 @@ x11_run() {
         expect "C alone on desktop 2" A=h B=h C=f
         wmctrl -F -r C -b add,fullscreen
         expect "C fullscreen" A=h B=h C=f+g
+        # Over another process's fullscreen window it is an overlay on a game
+        # (problem #20: exiled-exchange-2 over Path of Exile 2).
         python3 "$SRC/tests/hint-writers/orwin.py" 4 &
         PID[O]=$!
-        expect "O: an override-redirect window over the screen" A=h B=h C=h O=f+g
+        expect "O: an override-redirect window over fullscreen C: an overlay" A=h B=h C=f+g O=v
+        wait "${PID[O]}"
+        # Over a window that is not fullscreen it is an X11 game of its own.
+        wmctrl -F -r C -b remove,fullscreen
+        python3 "$SRC/tests/hint-writers/orwin.py" 4 &
+        PID[O]=$!
+        expect "O: an override-redirect window over the screen: a game" A=h B=h C=h O=f+g
+        wait "${PID[O]}"
+        # One with a window role (Electron's) is an overlay over anything.
+        python3 "$SRC/tests/hint-writers/orwin.py" 4 browser-window &
+        PID[O]=$!
+        expect "O: an override-redirect window with a role: an overlay" A=h B=h C=f O=v
         wait "${PID[O]}"
         xdotool set_desktop 0
         expect "back on desktop 1" A=h B=f C=h
@@ -336,7 +349,12 @@ gnome_run() {
     expect "Y fullscreen" A=h B=h X=h Y=f+g
     python3 "$SRC/tests/hint-writers/orwin.py" 4 &
     PID[O]=$!
-    expect "O: an override-redirect window over the screen" A=h B=h X=h Y=h O=f+g
+    expect "O: an override-redirect window over fullscreen Y: an overlay" A=h B=h X=h Y=f+g O=v
+    wait "${PID[O]}"
+    wmctrl -F -r Y -b remove,fullscreen
+    python3 "$SRC/tests/hint-writers/orwin.py" 4 &
+    PID[O]=$!
+    expect "O: an override-redirect window over the screen: a game" A=h B=h X=h Y=h O=f+g
     wait "${PID[O]}"
     wmctrl -s 0
     expect "back on workspace 1" A=v B=f X=h Y=h

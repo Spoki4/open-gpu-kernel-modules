@@ -79,6 +79,37 @@ function visibleShare(order, i, monitors) {
     return Math.min(1, left / total);
 }
 
+// An override-redirect window over a monitor that lies over a shown
+// fullscreen window of another process (90 % of it over that window) is an
+// overlay, not a game of its own (problem #20: exiled-exchange-2, a trade
+// overlay, was taken for the game on top and left Path of Exile 2 "hidden"):
+// it covers nothing, is not the focus and gets no "g". The other writers also
+// take one with a window role for an overlay; mutter reads no WM_WINDOW_ROLE
+// of override-redirect windows (get_role() is null), so here an overlay with
+// no fullscreen window under it still counts as a game.
+function markOverlays(order) {
+    order.forEach((w, i) => {
+        if (!w.unmanaged)
+            return;
+        const area = w.rect.w * w.rect.h;
+        let over = false;
+        for (let j = 0; j < i && area > 0 && !over; j++) {
+            const o = order[j];
+            if (o.unmanaged || !o.full || !o.shown || o.pid === w.pid)
+                continue;
+            const x1 = Math.max(w.rect.x, o.rect.x), y1 = Math.max(w.rect.y, o.rect.y);
+            const x2 = Math.min(w.rect.x + w.rect.w, o.rect.x + o.rect.w);
+            const y2 = Math.min(w.rect.y + w.rect.h, o.rect.y + o.rect.h);
+            if (x2 > x1 && y2 > y1 && (x2 - x1) * (y2 - y1) >= 0.9 * area)
+                over = true;
+        }
+        if (over) {
+            w.unmanaged = w.full = w.opaque = false;
+            w.label = `overlay:${w.label}`;
+        }
+    });
+}
+
 function overMonitor(r, monitors) {
     for (const m of monitors) {
         const c = clip(r, m);
@@ -181,6 +212,7 @@ export default class VramHintsExtension extends Extension {
             order.push({pid: w.get_pid(), rect, shown, opaque: (normal || full) && actor.opacity === 255,
                         full, focus: w === focus, unmanaged: false, label});
         }
+        markOverlays(order);
         return [order, monitors];
     }
 

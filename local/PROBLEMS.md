@@ -212,15 +212,33 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
   i.e. pauses of the game (the 2026-11-16 choice, VIDMEM_EVICT_COMPACT_NEED_TIMES
   1), and scrubbing is the copy engine's speed.
 
-## #20 A see-through overlay hides the game
+## #20 A see-through overlay taken for the game
 
 - **Problem:** with exiled-exchange-2 (a trade overlay for Path of Exile 2)
-  running, the game was never "focused" for the driver: hidden 158 of 237 min
-  on 2026-12-14.
-- **Cause:** the overlay is a fullscreen, transparent, input-transparent window
-  above the game; kwin's script sees it as the focused window covering the
-  game.
-- **Fix:** in progress.
+  running, the game was never in focus for the driver: hidden 158 of 237 min
+  on 2026-12-14, its memory moved out for the windows "in front". With the
+  game closed the overlay stays up, and the window in focus (Chrome) was
+  "hidden" too (the live table, 2026-12-16: the overlay `f g`, every other
+  window `h`).
+- **Cause:** the overlay is an unmanaged (override-redirect) X11 window over
+  the whole screen, above everything, transparent and taking no input. The
+  hint writers took such a window for a fullscreen X11 game: it covered the
+  windows under it and was the foreground when the active window did not
+  show.
+- **Fix:** the hint writers take an unmanaged window over a screen for an
+  overlay when it has a window role (`WM_WINDOW_ROLE`; Chromium and Electron
+  set it, games do not) or lies over a shown fullscreen window of another
+  process: it covers nothing, is not the foreground, gets no `g`. KWin
+  script, vram-hintd (X11 window managers) and the GNOME extension (only the
+  second test there: mutter reads no role of override-redirect windows).
+  KWin reports no input hint for unmanaged windows, so "takes no input"
+  cannot be the test. vram-hintd also looked up an unmanaged window's pid in
+  a cache kept by window id, which a new client reuses: a second unmanaged
+  window took the first one's pid. Tests: `kwin-hints-test.sh` (a KWin of
+  its own with Xwayland, no GPU: the old script made the game `h` under the
+  overlay), `hint-writers-test.sh` (Openbox, xfwm4, GNOME: an overlay over a
+  fullscreen window, an unmanaged game over normal windows, an overlay with a
+  role).
 
 ## #21 The game paused by moves of its memory
 

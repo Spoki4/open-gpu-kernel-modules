@@ -92,6 +92,18 @@ echo > /proc/driver/nvidia/vidmem_hints        # hints off
    unmanaged window covering at least 90 % of a monitor counts as one).
 3. `g`: the process has a shown window that is fullscreen, or an unmanaged
    (override-redirect) window covering 90 % of a monitor.
+4. An unmanaged window covering 90 % of a monitor is an overlay, not a game,
+   when it has a window role (`WM_WINDOW_ROLE`: Chromium and Electron set
+   it, games do not) or lies over a shown fullscreen window of another
+   process (90 % of it over that window). An overlay covers nothing, is not
+   the focus and gets no `g` (problem #20: exiled-exchange-2, a trade overlay
+   that stays mapped over the whole screen, made Path of Exile 2 "hidden" for
+   hours, and with the game closed the window in focus "hidden"). The price:
+   an X11 game with a window role, or one that maps its unmanaged window over
+   another app's fullscreen window, is taken for an overlay. (KWin reports no
+   input hint for unmanaged windows, so "takes no input" cannot tell them
+   apart there. GNOME: mutter reads no window role of override-redirect
+   windows, so the extension has only the second test.)
 
 ## What the driver does with them
 

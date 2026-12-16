@@ -354,6 +354,7 @@ cd local/tests
 ./roomrest-test.sh             # another app's fruitless make-room does not turn away the window in focus (#19)
 ./hintsoff-test.sh             # with the window hints gone, what the policy moved out comes back
 ./suspend-test.sh [hibernate]  # memory in sysmem survives a suspend and resume of the driver (idea I11)
+./kwin-hints-test.sh           # on the host, no GPU, no root: the KWin script in a KWin of its own (games, overlays: #20)
 ./hint-writers-test.sh         # on the host, no GPU: the hint writers on headless sway, niri, GNOME, Openbox,
                                # xfwm4, i3 and a Hyprland IPC stand-in, in a podman container
 ./hint-writers-test.sh --gpu   # as root where the driver runs with no desktop: the same against the driver's

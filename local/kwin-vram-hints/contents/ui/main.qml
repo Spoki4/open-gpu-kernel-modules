@@ -19,6 +19,13 @@
 // cannot be activated itself; 2026-11-04: Superposition's fullscreen window
 // was skipped as "not managed", the game counted as hidden and its launcher
 // behind it as the foreground, so the driver never made room for the game).
+// An overlay is not a game: an unmanaged window over a screen that has a
+// window role (WM_WINDOW_ROLE: Chromium and Electron set it, games do not;
+// KWin reports no input hint for unmanaged windows), or that lies over a
+// managed fullscreen window of another process. It covers nothing, is not the foreground and gets no "g"
+// (problem #20: exiled-exchange-2, a trade overlay that stays mapped over
+// the whole screen, was taken for the game on top: Path of Exile 2 "hidden"
+// for hours while it ran, and with the game closed Chrome in focus "hidden").
 // The whole table is written on every change; a write to the stock driver
 // (no such file) simply fails; older drivers ignore the second word. The
 // protocol, for scripts on other desktops: local/HINTS.md.
@@ -31,7 +38,9 @@ import org.kde.kwin
 Item {
     id: root
 
-    readonly property string hintsUrl: "file:///proc/driver/nvidia/vidmem_hints"
+    // The driver's file; a test points it elsewhere ([Script-nvidia-vram-hints]
+    // HintsUrl= in kwinrc, tests/kwin-hints-test.sh).
+    readonly property string hintsUrl: KWin.readConfig("HintsUrl", "file:///proc/driver/nvidia/vidmem_hints")
     property string lastSnapshot: ""
     property int writes: 0
     property string lastDebug: ""
@@ -128,8 +137,51 @@ Item {
                onCurrentDesktop(w) && onCurrentActivity(w);
     }
 
+    // Share (0..1) of window a's area that window b overlaps.
+    function overlapShare(a, b) {
+        var g = px(a.frameGeometry), h = px(b.frameGeometry);
+        var x1 = Math.max(g.x, h.x), y1 = Math.max(g.y, h.y);
+        var x2 = Math.min(g.x + g.width, h.x + h.width), y2 = Math.min(g.y + g.height, h.y + h.height);
+        if (x2 <= x1 || y2 <= y1 || g.width * g.height <= 0)
+            return 0;
+        return (x2 - x1) * (y2 - y1) / (g.width * g.height);
+    }
+
+    // Overlays of this snapshot (see the top): unmanaged windows over 90% of a
+    // screen with a window role, or above a shown managed fullscreen window
+    // of another process that lies under at least 90% of them.
+    property var overlays: []
+
+    function findOverlays(order) {
+        var out = [];
+        for (var i = 0; i < order.length; i++) {
+            var w = order[i];
+            if (!bigUnmanaged(w))
+                continue;
+            if (w.windowRole && String(w.windowRole).length > 0) {
+                out.push(w);
+                continue;
+            }
+            for (var j = 0; j < i; j++) {
+                var m = order[j];
+                if (m && m.managed && !m.deleted && m.fullScreen && shown(m) && m.pid !== w.pid &&
+                    overlapShare(w, m) >= 0.9) {
+                    out.push(w);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    function isOverlay(w) {
+        return overlays.indexOf(w) >= 0;
+    }
+
     // Can this window hide the ones below it?
     function covers(w) {
+        if (isOverlay(w))
+            return false;
         if (bigUnmanaged(w))
             return true;
         return shown(w) && w.opacity >= 1.0 && (w.normalWindow || w.fullScreen) && !w.popupWindow;
@@ -143,10 +195,13 @@ Item {
         var i, j;
         var dbg = "";
 
-        // The topmost fullscreen unmanaged window, if any: the game in front.
+        overlays = findOverlays(order);
+
+        // The topmost fullscreen unmanaged window that is not an overlay, if
+        // any: the game in front.
         var game = null;
         for (i = order.length - 1; i >= 0 && game === null; i--) {
-            if (bigUnmanaged(order[i]))
+            if (bigUnmanaged(order[i]) && !isOverlay(order[i]))
                 game = order[i];
         }
 
@@ -168,13 +223,14 @@ Item {
             var share = shown(w) ? visibleShare(order, i, w.frameGeometry) : -1;
             if (shown(w))
                 s = (share < 0.02) ? 1 : 2;
-            dbg += " " + w.pid + ":" + w.resourceClass + "=" + (share < 0 ? "off" : share.toFixed(3));
+            dbg += " " + w.pid + ":" + w.resourceClass + "=" + (share < 0 ? "off" : share.toFixed(3)) +
+                   (isOverlay(w) ? "(overlay)" : "");
             // Foreground: the active window if it shows; else the game on top.
             if (activeShows ? (w === active) : (game !== null && w === game))
                 s = 3;
             if (!(w.pid in state) || state[w.pid] < s)
                 state[w.pid] = s;
-            if (s >= 2 && (bigUnmanaged(w) || w.fullScreen))
+            if (s >= 2 && ((bigUnmanaged(w) && !isOverlay(w)) || w.fullScreen))
                 full[w.pid] = true;
         }
 
