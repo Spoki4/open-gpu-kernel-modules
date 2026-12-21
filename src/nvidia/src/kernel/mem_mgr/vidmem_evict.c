@@ -1722,6 +1722,16 @@ _vidmemEvictBatchEnd(OBJGPU *pGpu)
 }
 
 //
+//
+// Problem #18: moves to sysmem put off because the system pages were not at
+// hand (the pool is then filled outside the locks). Expected, so counted here
+// and shown in the status instead of logged. The flag silences RM's own
+// "Check failed" line for that allocation (mem_desc.c).
+//
+NvBool        g_vidmemEvictSysallocQuiet;
+static NvU32  _vidmemEvictPutOff;
+static NvU64  _vidmemEvictPutOffBytes;
+
 // Evict, phase 1. Channels of the owning process disabled, GPU lock held:
 // copy into a new sysmem allocation and move the owning process's mappings
 // there. The compositor's mappings (which only read) still point at the
@@ -1817,28 +1827,24 @@ _vidmemEvictBegin
     //
     VE_PHASE_SKIP();
     osVidmemSysallocNowait(NV_TRUE);
+    g_vidmemEvictSysallocQuiet = NV_TRUE;
     memdescTagAlloc(status, NV_FB_ALLOC_RM_INTERNAL_OWNER_UNNAMED_TAG_141, pSys);
+    g_vidmemEvictSysallocQuiet = NV_FALSE;
     osVidmemSysallocNowait(NV_FALSE);
     VE_PHASE_END(VE_PH_SYSALLOC);
     if (status != NV_OK)
     {
-        static NvU64 lastLogNs, unlogged;
-        NvU64 nowNs = osGetMonotonicTimeNs();
-
-        if (chunk > RM_PAGE_SIZE)
-            osVidmemSysallocPrefill(NV_ALIGN_UP64(size, chunk), chunk);
-        // Expected now and then (the pool is being filled): once a minute.
-        if ((lastLogNs == 0) || (VE_AGO_NS(nowNs, lastLogNs) >= 60ULL * 1000000000ULL))
+        if ((chunk > RM_PAGE_SIZE) && (status == NV_ERR_NO_MEMORY))
         {
-            NV_PRINTF(LEVEL_ERROR, "vidmem evict: sysmem alloc of %llu KB (pages %llu KB) failed: 0x%x, "
-                      "%llu more since the last line; pool being filled\n",
-                      size >> 10, chunk >> 10, status, unlogged);
-            lastLogNs = nowNs;
-            unlogged  = 0;
+            // Expected (the pool is being filled): counted for the status, no log line.
+            osVidmemSysallocPrefill(NV_ALIGN_UP64(size, chunk), chunk);
+            _vidmemEvictPutOff++;
+            _vidmemEvictPutOffBytes += size;
         }
         else
         {
-            unlogged++;
+            NV_PRINTF(LEVEL_ERROR, "vidmem evict: sysmem alloc of %llu KB (pages %llu KB) failed: 0x%x\n",
+                      size >> 10, chunk >> 10, status);
         }
         memdescDestroy(pSys);
         goto fail_state;
@@ -2816,6 +2822,7 @@ _vidmemEvictPidLocked
     NvU64                  startNs = VMT_NOW();
     NvU64                  movedBytes = 0, failedBytes = 0, skippedBytes = 0, sharedBytes = 0;
     NvU32                  moved = 0, failed = 0, skipped = 0, shared = 0, numPending = 0, i;
+    NvU32                  putOff0 = _vidmemEvictPutOff, putOff;
     NV_STATUS              status;
     VIDMEM_FRAG            fragBefore;
     NvBool                 bFrag = NV_FALSE;
@@ -3229,9 +3236,11 @@ _vidmemEvictPidLocked
     }
     if (bFrag && ((moved != 0) || (failed != 0)))
         _vidmemFragTrace(pGpu, mode, _vidmemEvictWhy, pid, &fragBefore);
-    if ((mode != 0) && ((moved != 0) || (failed != 0)))
-        NV_PRINTF(LEVEL_ERROR, "NVRM: vidmem evict: %s pid %u: %u allocs %llu MB (%u with the compositor), failed %u, %llu ms; total %llu MB\n",
-                  VE_MODE_NAME(mode), pid, moved, movedBytes >> 20, numPending, failed,
+    // Moves put off for system pages (#18) are not failures: in the status only.
+    putOff = NV_MIN(_vidmemEvictPutOff - putOff0, failed);
+    if ((mode != 0) && ((moved != 0) || (failed != putOff)))
+        NV_PRINTF(LEVEL_ERROR, "NVRM: vidmem evict: %s pid %u: %u allocs %llu MB (%u with the compositor), failed %u, put off %u, %llu ms; total %llu MB\n",
+                  VE_MODE_NAME(mode), pid, moved, movedBytes >> 20, numPending, failed - putOff, putOff,
                   (VMT_NOW() - startNs) / 1000000, _vidmemEvictBytes >> 20);
     if (pMovedBytes != NULL)
         *pMovedBytes = movedBytes;
@@ -6187,6 +6196,8 @@ _vidmemEvictStatus(OBJGPU *pGpu, char *buf, NvU32 bufSize, NvU32 *pLen)
                  !vepGameSideNow() ? "no game holds vidmem now, everybody's new memory is placed from the top" :
                  _vidmemPlaceSides ? "a game holds vidmem, the others' new memory is placed from the bottom" :
                                      "a game holds vidmem");
+    EVICT_PRINTF("system pages: %u moves to sysmem put off for pages not at hand, %llu MB (tried again once the pool is filled)\n",
+                 _vidmemEvictPutOff, _vidmemEvictPutOffBytes >> 20);
     EVICT_PRINTF("walks: %u processes walked, %u taken unchanged from the last walk\n", _veWalkWalked, _veWalkKept);
     EVICT_PRINTF("a visible game for a focused app: %s\n",
                  _vidmemFgTakesGame ? "may be moved to sysmem (gamegives on)" : "moved inside vidmem only");

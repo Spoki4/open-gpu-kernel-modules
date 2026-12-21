@@ -184,6 +184,11 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
   rented RTX 3060 Ti the old driver spent 115-594 ms per move allocating
   under the locks and never moved the 1 GB app with the swap on zram; now
   1-38 ms, and the app is moved within 8 s.
+  A move put off for pages not at hand is expected, not an error: it is
+  counted in the status (`system pages:` line) and leaves no line in the
+  kernel log (2026-12-21: about 90 of them in a 16 min session wrote 59
+  "problem" lines and four automatic marks into the recording). Other
+  failures of that allocation are still logged.
 
 ## #19 Chromium apps remaking big contiguous buffers
 

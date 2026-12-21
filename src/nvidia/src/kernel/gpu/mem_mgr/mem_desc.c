@@ -62,6 +62,8 @@
 
 #include "gpu/bus/kern_bus.h"
 
+extern NvBool g_vidmemEvictSysallocQuiet;  // local patch: vidmem_evict.c
+
 // Structure for keeping track of BAR1 mappings
 typedef struct
 {
@@ -1193,7 +1195,14 @@ memdescAlloc
     }
 
     // Actually allocate the memory
-    NV_CHECK_OK(status, LEVEL_ERROR, _memdescAllocInternal(pMemDesc));
+    //
+    // Local patch: an eviction's system pages may fail fast (problem #18); the
+    // evictor counts that itself (vidmem_evict.c, both under the RM locks).
+    //
+    if (g_vidmemEvictSysallocQuiet)
+        status = _memdescAllocInternal(pMemDesc);
+    else
+        NV_CHECK_OK(status, LEVEL_ERROR, _memdescAllocInternal(pMemDesc));
 
     if (status != NV_OK)
     {

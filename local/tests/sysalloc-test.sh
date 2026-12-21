@@ -150,7 +150,7 @@ if [[ -n $(swapon --noheadings) ]] && frag_start --whole; then
     [[ -n $in ]] && echo "  A in sysmem after about $in s" || fail "A not in sysmem after 20 s (${ram:-?} MB there)"
     frag_stop
 fi
-klog | grep -E 'pool being filled' | tail -2 | sed 's/^/  /'
+st | grep -E '^system pages:' | sed 's/^/  /'
 
 # Two more checks of the whole image, from wherever it is now.
 wait_ok "$T/a.log" && wait_ok "$T/a.log" || fail "A: $(grep -m1 -E 'MISMATCH|rror' "$T/a.log" || tail -1 "$T/a.log")"
