@@ -419,6 +419,13 @@ local/vm/vm.sh win stop && local/vm/vm.sh start
 
 ## A rented GPU machine
 
+On vast.ai only a VM will do (a container cannot load our modules): a
+private template with the image `docker.io/vastai/kvm:ubuntu_cli_22.04-*`
+and the filter `vms_enabled=true`, then, as root over ssh,
+`local/cloud/vast-setup.sh` again after each reboot until it says
+`VAST READY` (upgrade to 26.04 for KWin 6, NVIDIA's own driver out, the
+tree's modules in, desktop and tools).
+
 `local/cloud/setup.sh` and `setup-desktop.sh` prepare an Ubuntu machine with
 a passed-through NVIDIA GPU (build dependencies, the modules, NVIDIA's
 userspace of the same release, a headless KWin and Chrome) so that
