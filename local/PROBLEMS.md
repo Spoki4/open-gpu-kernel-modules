@@ -273,3 +273,32 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
   next recordings tell whether the host's 26 ms are that allocation (waiting
   for a scrub) or the rest.
 
+
+## #22 The whole system reset with vidmem full, on NVIDIA's stock driver
+
+- **Problem:** 2026-12-20 19:15, Path of Exile 2 in play, the machine reset
+  and booted again (RTX 3080 Ti 12 GB, kernel 7.3.9, KWin Wayland). The
+  stock 620.85.02 modules were running, not this tree's: the kernel had been
+  updated and ours were installed for the old one only (KWin's hint writer
+  logged "device not open" the whole session). 19:12:40 and 19:14:56 KWin:
+  `GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`, "Failed to create an offscreen
+  framebuffer". 19:14:30 NVRM: check failed at gpu_vaspace.c:4088,
+  `NV_ERR_INVALID_ARGUMENT` from `_gvaspaceMappingInsert`,
+  "dmaAllocMapping_GM107: can't update VA space for mapping"; vidmem then
+  11614 of 12288 MB in use, 285 MB free (the game 4814 MB, Path of Building
+  1640, Blender 1580, a Chromium app 718, plasmashell 471, kwin 334). 19:15:13
+  a second Path of Building started; 19:15:16 the last line of the journal;
+  19:16:25 the next boot, reset reason "software wrote 0x6 to reset control
+  register 0xCF9" (the kernel runs with panic=10).
+- **Cause:** not found. No panic text, Xid, OOM or MCE line was saved
+  (/sys/fs/pstore not looked at). A kernel panic with the automatic reboot
+  is a guess from the reset reason and panic=10; that the VA-space error or
+  the full vidmem led to it is a guess too (the error is an invalid
+  argument, not a lack of memory, and 46 s passed before the journal ends).
+  RAM was not short (33 GB available, swap up to 10 GB, I/O pressure 37-53 %
+  through the recording).
+- **Fix:** none; nothing of this tree was involved. Kept as what the stock
+  driver did with the same set of programs and vidmem full. After a kernel
+  update the modules are to be built and installed for the new kernel
+  (`build.sh`, `install.sh`), or the stock ones load. The only copy of that
+  boot's journal is the recording 20261220_184730 (gamerec).
