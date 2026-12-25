@@ -2,9 +2,9 @@
 
 Code comments, tests and commits cite these numbers ("problem #15", "#16").
 Each entry: **Problem** (what the user saw), **Cause** (what was found),
-**Fix** (what the code does now, with the commits). #1-#13 were fixed in the
-615 branch; on `local/vidmem-620` they live inside the port commit d2a4dd7f
-(the hashes below are the 615 originals, reachable with `git log --all`).
+**Fix** (what the code does now, with the commits). #1-#13 were fixed on the
+615 driver, in a branch that is gone; here they live inside the port commit
+d2a4dd7f, so those entries name a commit only for what came after the port.
 #14 was dropped. The rules (R) and ideas (I) cited in the code are in
 `README.md`.
 
@@ -15,7 +15,7 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
   twice, and for every buffer shared with kwin scanned every client again for
   the other holders (quadratic).
 - **Fix:** a holder index sorted by memdesc, a second walk only if the step
-  moved something (0e53e939; p50 3.9 ms on the host); the index built once per
+  moved something (p50 3.9 ms on the host); the index built once per
   locked operation (64419546); only processes whose memory changed walked
   again (61917519); FIFO's channel list instead of every object (d251bfa7).
 
@@ -25,7 +25,7 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
 - **Cause:** gamerec read `evict.sh status` every 10 s; each read held the RM
   locks 9-14 ms.
 - **Fix:** status only at the start, the end and at marks; the rest from the
-  vidmem_proc trace events (d5ce6c31).
+  vidmem_proc trace events.
 
 ## #3 Channel group leaked on GSP
 
@@ -34,16 +34,16 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
 - **Cause:** NVIDIA's kchangrpapiConstruct_IMPL: the channel group was
   allocated on GSP, then ctxBufPoolReserve failed with vidmem full, and the
   failure path sent no RPC_FREE; later allocations got STATE_IN_USE.
-- **Fix:** NV_RM_RPC_FREE_ON_ERROR on that path, as kchannelConstruct does
-  (708f92bb). Test: nvtest `ctxroom`.
+- **Fix:** NV_RM_RPC_FREE_ON_ERROR on that path, as kchannelConstruct does.
+  Test: nvtest `ctxroom`.
 
 ## #4 "can't update VA space"
 
 - **Problem:** errors in the kernel log.
 - **Cause:** not established. A mapping already existed at that VA; every case
   came 1-6 s after an evict and a restore of the same app in one step (#9).
-- **Fix:** none of its own; gone with #9's fix (2637d828). Test: nvtest
-  `vaflip` (4d6faf31); 12 h on the host without it.
+- **Fix:** none of its own; gone with #9's fix. Test: nvtest
+  `vaflip`; 12 h on the host without it.
 
 ## #5 Slow copies on eviction
 
@@ -53,7 +53,7 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
   (_ceutilsContigRun) recomputed the run for every 64 KB piece: 0.4 GB/s
   instead of ~10.
 - **Fix:** headroom refilled by a background work item in 256 MB pieces, locks
-  released between them (44f2337b, vepHeadroomRequest/vepHeadroomRun); a run
+  released between them (vepHeadroomRequest/vepHeadroomRun); a run
   walked once (c53f6811): 16-27 GB/s.
 
 ## #6 Out and back in circles next to a game
@@ -62,7 +62,7 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
 - **Cause:** hidden apps came back every 30-60 s and went out again at the
   game's next allocation.
 - **Fix:** others come back only while the focused game keeps its headroom,
-  with a 60 s hold (2637d828); hidden apps come back only after the window they
+  with a 60 s hold; hidden apps come back only after the window they
   made room for left the focus and there was room for 300 s
   (9a8c8c74, VIDMEM_EVICT_HIDDEN_BACK_SEC); a visible window drawing from
   sysmem comes back at once (13a352ae, e6da39f9).
@@ -74,7 +74,7 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
   failed with enough free memory in 64 KB holes.
 - **Fix:** the focus takes what it needs from visible processes and the
   previously focused window, whole chunks made free, then a retry
-  (423cbf8c, vidmemEvictMakeRoomPlace); a focused non-game pays with its own
+  (vidmemEvictMakeRoomPlace); a focused non-game pays with its own
   older memory instead of a denial (beacf23e, `evict.sh fgown`); a visible
   game's blocks only move inside vidmem for a focused app (03c8392b, R5).
 
@@ -84,7 +84,7 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
 - **Cause:** every allocation of a game near its limit tried make-room and
   walked all clients, also with nobody to move.
 - **Fix:** what could move at the last walk is remembered per level; nobody to
-  move, no walk (1a09e700).
+  move, no walk.
 
 ## #9 Out and back in the same step
 
@@ -92,22 +92,21 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
 - **Cause:** NvU64 underflow in "how long ago": a timestamp newer than the
   step's start wrapped to ~584 years, so the 60 s hold never applied.
 - **Fix:** all such math through VE_AGO_NS, the hold in every pass, nobody
-  back while the focus has memory in sysmem (2637d828).
+  back while the focus has memory in sysmem.
 
 ## #10 The focused game stuck in sysmem
 
 - **Problem:** low fps for minutes until the settings were lowered.
 - **Cause:** restore was all or nothing with a 256 MB margin, and the game
   filled any room that came free (1353 failed restores).
-- **Fix:** restore in pieces, whatever fits, time-limited (9c7817df); whole
-  when it fits with 16 MB to spare (76b30737). Test: nvtest `fgback`.
+- **Fix:** restore in pieces, whatever fits, time-limited; whole
+  when it fits with 16 MB to spare. Test: nvtest `fgback`.
 
 ## #11 A failed restore first moved others out
 
 - **Problem:** useless moves and log noise.
 - **Cause:** a restore moved others out before checking that it could fit.
-- **Fix:** nobody moves unless free plus freeable memory makes the restore fit
-  (1a09e700).
+- **Fix:** nobody moves unless free plus freeable memory makes the restore fit.
 
 ## #12 Room for the compositor took the game's memory
 
@@ -116,8 +115,8 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
   allocations freed bytes, not chunks; make-room was told "non-contiguous" for
   PHYSICALITY_DEFAULT.
 - **Fix:** 2 MB-page allocations first, hidden and idle processes first, the
-  game last (b61d5a5e); what is needed + 16 MB (76b30737); the real PMA request
-  passed to make-room (d294cce4, 04a2088a).
+  game last; what is needed + 16 MB; the real PMA request
+  passed to make-room.
 
 ## #13 New contexts failed in fragmented vidmem
 
@@ -125,7 +124,7 @@ Each entry: **Problem** (what the user saw), **Cause** (what was found),
 - **Cause:** 35 MB free in 1 MB pieces; channel context buffers
   (ctxBufPoolReserve) could not make room.
 - **Fix:** on failure ctxBufPoolReserve makes whole chunks free and retries
-  (82739e6a, vidmemEvictMakeRoomForKernel). Test: nvtest `ctxroom`.
+  (vidmemEvictMakeRoomForKernel). Test: nvtest `ctxroom`.
 
 ## #15 Chrome's contiguous buffers in a loop
 
